@@ -44,9 +44,15 @@ try { const v = JSON.parse(localStorage.getItem("kaigo-look-v1")); if (v === "li
   --heat0: #232A2F; --heat1: #43260F; --heat2: #6E3A12; --heat3: #B4621F; --heat4: #F59A4A;
   --leaf: #A6D86A; --leaf-soft: #24301A; --leaf-ink: #C4E89A; --sky: #5CC4EA; --sky-soft: #12303D; --sky-ink: #8FD8F2;
   --float: 0 1px 2px rgb(0 0 0 / .4), 0 8px 24px rgb(0 0 0 / .45); }
-/* 文字の大きさ（小・中・大）。全部 rem で書いてあるので、ここだけで全画面が変わる */
+/* 文字の大きさ（小・中・大・特大）。全部 rem で書いてあるので、ここだけで全画面が変わる */
 :root[data-font="0"] { font-size: 93.75%; }
 :root[data-font="2"] { font-size: 112.5%; }
+:root[data-font="3"] { font-size: 125%; }
+/* 特大で 320px でもはみ出さないように: 切りかえのボタンは、5つ（14字）が入らない幅（368px 未満）だけ「中」の字に戻し、表の見出しは折り返す */
+@media (max-width: 367px) { :root[data-font="3"] .seg button { font-size: .8rem; } }
+:root[data-font="3"] th { white-space: normal; }
+:root[data-font="3"] .tab { font-size: clamp(12px, 4.2vw, .72rem); white-space: nowrap; }
+:root[data-font="3"] .illlab { font-size: 12.5px; } /* 絵は字の設定で大きくならないので、絵の上のラベルは「中」の大きさのまま（重ならないように） */
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -83,7 +89,7 @@ button:disabled { cursor: default; }
 .pg-t > :nth-child(n+5), .pg-f > :nth-child(n+5) { animation-delay: .12s; }
 @keyframes tab-pill { from { transform: scale(.7); opacity: .3; } to { transform: none; opacity: 1; } }
 .btn:not(:disabled):active, .chip:active, .row:not(:disabled):active, .tile:not(:disabled):active, .qbtn:not(:disabled):active, .review:not(:disabled):active,
-.resume:active, .sigt:active, .choice:not(:disabled):active, .oxbtn:not(:disabled):active, .seg button:active, .stepper button:active, .flags button:active,
+.resume:active, .sigt:active, button.choice:not(:disabled):active, .oxbtn:not(:disabled):active, .seg button:active, .stepper button:active, .flags button:active,
 td.mask button:active, .gcard:active { transform: scale(.97); }
 .iconbtn:active, .tab:active { transform: scale(.92); }
 
@@ -402,6 +408,11 @@ body.solving #tabs { display: none; }
 .sfoot .btn:not(.next) { flex: 0 0 30%; }
 .sfoot .btn.prev { flex: 0 0 54px; padding: 0; }
 .oxprev { align-self: flex-start; width: auto; min-height: 44px; padding: 0 16px 0 10px; gap: 4px; color: var(--text-2); }
+/* まとめ表の「読んだ」印（色の帯は使わず、枠と字だけ） */
+.readbtn { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; border: 1.5px solid var(--line); border-radius: var(--r-btn);
+  background: transparent; color: var(--text-2); font-size: .92rem; font-weight: 500; padding: 6px 16px; }
+.readbtn[aria-pressed="true"] { color: var(--ok-ink); font-weight: 700; }
+.readmk { width: 1em; text-align: center; color: var(--ok-ink); font-weight: 700; } /* 印の無い行も同じ幅を空けて、行数の列をそろえる */
 .cardnav { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
 .cardnav .btn { border-radius: var(--r-md); padding: 8px 12px; align-content: center; }
 .cardnav .btn-sub { line-height: 1.45; }
@@ -436,6 +447,10 @@ body.solving #tabs { display: none; }
 .mk.ng { background: var(--ng); color: var(--on-ng); }
 .why { font-size: .88rem; color: var(--text-2); border-top: 1px dashed var(--line); padding-top: 7px; line-height: 1.7; }
 .choice.right .why, .choice.wrong .why { color: inherit; border-top-color: currentColor; }
+/* 選んでいない選択肢の解説はたたむ（控えめな三角と字。.note-fold と同じ形） */
+.why-fold { border-top: 1px dashed var(--line); }
+.why-fold summary { font-size: .88rem; }
+.why-fold .why { display: block; border-top: 0; padding-top: 0; }
 .verdict { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: var(--r-md); flex-wrap: wrap; }
 .verdict b { font-family: var(--f-head); font-size: 1.3rem; }
 .verdict span { font-size: .9rem; }
