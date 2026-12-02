@@ -1,0 +1,972 @@
+{
+ "songen": [
+  {
+   "id": "songen-normal",
+   "name": "ノーマライゼーション"
+  },
+  {
+   "id": "songen-jinbutsu",
+   "name": "福祉の人物と業績"
+  },
+  {
+   "id": "songen-jiritsu",
+   "name": "自立と自立生活運動"
+  },
+  {
+   "id": "songen-advocacy",
+   "name": "アドボカシー"
+  },
+  {
+   "id": "songen-ishikettei",
+   "name": "意思決定支援"
+  },
+  {
+   "id": "songen-kenri",
+   "name": "虐待と権利擁護"
+  },
+  {
+   "id": "songen-qol",
+   "name": "QOL（生活の質）"
+  },
+  {
+   "id": "songen-kiku",
+   "name": "思いを受け止める関わり"
+  }
+ ],
+ "kihon": [
+  {
+   "id": "kihon-hou",
+   "name": "社会福祉士及び介護福祉士法"
+  },
+  {
+   "id": "kihon-shikaku",
+   "name": "介護福祉士の資格と役割"
+  },
+  {
+   "id": "kihon-doukou",
+   "name": "介護を取り巻く状況"
+  },
+  {
+   "id": "kihon-rinri",
+   "name": "介護福祉士の倫理"
+  },
+  {
+   "id": "kihon-kousoku",
+   "name": "身体拘束と虐待防止"
+  },
+  {
+   "id": "kihon-songen",
+   "name": "尊厳の保持と利用者主体"
+  },
+  {
+   "id": "kihon-jiritsu",
+   "name": "自立に向けた支援"
+  },
+  {
+   "id": "kihon-reha",
+   "name": "リハビリテーション"
+  },
+  {
+   "id": "kihon-icf",
+   "name": "ICF（国際生活機能分類）"
+  },
+  {
+   "id": "kihon-norm",
+   "name": "ノーマライゼーション"
+  },
+  {
+   "id": "kihon-kosei",
+   "name": "個別性・生活歴の尊重"
+  },
+  {
+   "id": "kihon-kazoku",
+   "name": "家族への支援"
+  },
+  {
+   "id": "kihon-service",
+   "name": "介護保険サービス"
+  },
+  {
+   "id": "kihon-shigen",
+   "name": "社会資源の活用"
+  },
+  {
+   "id": "kihon-tashoku",
+   "name": "多職種連携とチーム"
+  },
+  {
+   "id": "kihon-anzen",
+   "name": "リスクマネジメント"
+  },
+  {
+   "id": "kihon-bosai",
+   "name": "防災と災害時の支援"
+  },
+  {
+   "id": "kihon-kansen",
+   "name": "感染対策"
+  },
+  {
+   "id": "kihon-kojin",
+   "name": "個人情報とプライバシー"
+  },
+  {
+   "id": "kihon-ud",
+   "name": "ユニバーサルデザイン"
+  },
+  {
+   "id": "kihon-kenko",
+   "name": "介護従事者の心身の健康"
+  },
+  {
+   "id": "kihon-roudou",
+   "name": "介護従事者を守る法制度"
+  }
+ ],
+ "shakai": [
+  {
+   "id": "shakai-kazoku",
+   "name": "家族と社会の変化"
+  },
+  {
+   "id": "shakai-rodo",
+   "name": "働き方と労働の法律"
+  },
+  {
+   "id": "shakai-jijo",
+   "name": "自助・互助・共助・公助"
+  },
+  {
+   "id": "shakai-chiikikyosei",
+   "name": "地域共生社会と地域福祉"
+  },
+  {
+   "id": "shakai-rekishi",
+   "name": "社会福祉の歴史"
+  },
+  {
+   "id": "shakai-hojin",
+   "name": "社会福祉法人とNPO法人"
+  },
+  {
+   "id": "shakai-selfhelp",
+   "name": "セルフヘルプグループ"
+  },
+  {
+   "id": "shakai-shakaihosho",
+   "name": "社会保障のしくみと財政"
+  },
+  {
+   "id": "shakai-iryohoken",
+   "name": "医療保険と労災保険"
+  },
+  {
+   "id": "shakai-hoken",
+   "name": "保健所と健康づくり"
+  },
+  {
+   "id": "shakai-kaigohoken",
+   "name": "介護保険のしくみ"
+  },
+  {
+   "id": "shakai-kaigokyufu",
+   "name": "介護保険のサービス利用"
+  },
+  {
+   "id": "shakai-chiikishien",
+   "name": "地域支援事業と包括センター"
+  },
+  {
+   "id": "shakai-kyoseigata",
+   "name": "共生型サービス"
+  },
+  {
+   "id": "shakai-sogoshien",
+   "name": "障害者総合支援法"
+  },
+  {
+   "id": "shakai-shogaiservice",
+   "name": "障害福祉サービスの種類"
+  },
+  {
+   "id": "shakai-shogaikenri",
+   "name": "障害者の権利と差別解消"
+  },
+  {
+   "id": "shakai-gyakutai",
+   "name": "虐待防止法"
+  },
+  {
+   "id": "shakai-kenriyogo",
+   "name": "成年後見制度と権利擁護"
+  },
+  {
+   "id": "shakai-seikatsuhogo",
+   "name": "生活保護"
+  },
+  {
+   "id": "shakai-konkyu",
+   "name": "生活困窮者自立支援"
+  },
+  {
+   "id": "shakai-sumai",
+   "name": "高齢者の住まい"
+  }
+ ],
+ "kankei": [
+  {
+   "id": "kankei-jikokakuchi",
+   "name": "自己覚知と自己の理解"
+  },
+  {
+   "id": "kankei-jikokaiji",
+   "name": "自己開示とジョハリの窓"
+  },
+  {
+   "id": "kankei-shinrai",
+   "name": "信頼関係づくり"
+  },
+  {
+   "id": "kankei-kyokan",
+   "name": "受容と共感"
+  },
+  {
+   "id": "kankei-gengo",
+   "name": "言語・準言語・非言語"
+  },
+  {
+   "id": "kankei-dentatsu",
+   "name": "相手に合わせた伝え方"
+  },
+  {
+   "id": "kankei-shudan",
+   "name": "集団・チームと役割"
+  },
+  {
+   "id": "kankei-soshiki",
+   "name": "組織とマネジメント"
+  },
+  {
+   "id": "kankei-stress",
+   "name": "ストレスとバーンアウト"
+  },
+  {
+   "id": "kankei-ikusei",
+   "name": "人材育成とキャリア"
+  }
+ ],
+ "comm": [
+  {
+   "id": "comm-gihou",
+   "name": "コミュニケーションの技法"
+  },
+  {
+   "id": "comm-shitsumon",
+   "name": "質問の種類"
+  },
+  {
+   "id": "comm-keicho",
+   "name": "傾聴・受容・共感"
+  },
+  {
+   "id": "comm-jiko",
+   "name": "自己覚知"
+  },
+  {
+   "id": "comm-shinrai",
+   "name": "信頼関係と基本的態度"
+  },
+  {
+   "id": "comm-higengo",
+   "name": "非言語コミュニケーション"
+  },
+  {
+   "id": "comm-ninchi",
+   "name": "認知症の人との会話"
+  },
+  {
+   "id": "comm-shitsugo",
+   "name": "失語症・構音障害の人"
+  },
+  {
+   "id": "comm-kankaku",
+   "name": "視覚・聴覚障害の人"
+  },
+  {
+   "id": "comm-kouji",
+   "name": "高次脳・知的障害の人"
+  },
+  {
+   "id": "comm-utsu",
+   "name": "抑うつ・意欲低下の人"
+  },
+  {
+   "id": "comm-kazoku",
+   "name": "家族とのコミュニケーション"
+  },
+  {
+   "id": "comm-kiroku",
+   "name": "介護記録"
+  },
+  {
+   "id": "comm-hokoku",
+   "name": "報告・申し送り"
+  },
+  {
+   "id": "comm-kaigi",
+   "name": "会議・事例検討"
+  }
+ ],
+ "seikatsu": [
+  {
+   "id": "seikatsu-basis",
+   "name": "生活支援の基本"
+  },
+  {
+   "id": "seikatsu-recreation",
+   "name": "レクリエーション"
+  },
+  {
+   "id": "seikatsu-housing",
+   "name": "住まいの工夫"
+  },
+  {
+   "id": "seikatsu-safety",
+   "name": "住まいの安全と防災"
+  },
+  {
+   "id": "seikatsu-walking",
+   "name": "歩行と杖の介助"
+  },
+  {
+   "id": "seikatsu-wheelchair",
+   "name": "車いすの介助"
+  },
+  {
+   "id": "seikatsu-transfer",
+   "name": "移乗と体位変換"
+  },
+  {
+   "id": "seikatsu-visual",
+   "name": "視覚障害者の移動支援"
+  },
+  {
+   "id": "seikatsu-dressing",
+   "name": "身じたく・更衣と整容"
+  },
+  {
+   "id": "seikatsu-oral",
+   "name": "口腔ケア"
+  },
+  {
+   "id": "seikatsu-meal",
+   "name": "食事の介護"
+  },
+  {
+   "id": "seikatsu-nutrition",
+   "name": "状態に合わせた食事"
+  },
+  {
+   "id": "seikatsu-bath",
+   "name": "入浴の介護"
+  },
+  {
+   "id": "seikatsu-cleansing",
+   "name": "清拭・部分浴・洗髪"
+  },
+  {
+   "id": "seikatsu-excretion",
+   "name": "排泄の介護"
+  },
+  {
+   "id": "seikatsu-bowel",
+   "name": "排便の介護（便秘・下痢）"
+  },
+  {
+   "id": "seikatsu-housework",
+   "name": "調理と家事"
+  },
+  {
+   "id": "seikatsu-hygiene",
+   "name": "食中毒・感染予防"
+  },
+  {
+   "id": "seikatsu-laundry",
+   "name": "洗濯と衣類の手入れ"
+  },
+  {
+   "id": "seikatsu-money",
+   "name": "家計と消費生活"
+  },
+  {
+   "id": "seikatsu-sleep",
+   "name": "安眠を促す介護"
+  },
+  {
+   "id": "seikatsu-terminal",
+   "name": "終末期の介護"
+  },
+  {
+   "id": "seikatsu-death",
+   "name": "死後の介護と遺族支援"
+  },
+  {
+   "id": "seikatsu-equipment",
+   "name": "福祉用具"
+  }
+ ],
+ "kokoro": [
+  {
+   "id": "kokoro-needs",
+   "name": "欲求階層と適応機制"
+  },
+  {
+   "id": "kokoro-emotion",
+   "name": "記憶・感情とストレス"
+  },
+  {
+   "id": "kokoro-brain",
+   "name": "脳と神経のしくみ"
+  },
+  {
+   "id": "kokoro-nerve",
+   "name": "自律神経のはたらき"
+  },
+  {
+   "id": "kokoro-temp",
+   "name": "体温と熱中症"
+  },
+  {
+   "id": "kokoro-circ",
+   "name": "循環器のしくみ"
+  },
+  {
+   "id": "kokoro-metab",
+   "name": "臓器のはたらきと血糖"
+  },
+  {
+   "id": "kokoro-sense",
+   "name": "感覚器（目・耳・鼻）"
+  },
+  {
+   "id": "kokoro-muscle",
+   "name": "筋肉と姿勢・動作"
+  },
+  {
+   "id": "kokoro-bone",
+   "name": "骨と骨折"
+  },
+  {
+   "id": "kokoro-disuse",
+   "name": "廃用症候群"
+  },
+  {
+   "id": "kokoro-nail",
+   "name": "爪の変化"
+  },
+  {
+   "id": "kokoro-skin",
+   "name": "皮膚のしくみと褥瘡"
+  },
+  {
+   "id": "kokoro-mouth",
+   "name": "口腔のしくみ"
+  },
+  {
+   "id": "kokoro-swallow",
+   "name": "摂食嚥下のしくみ"
+  },
+  {
+   "id": "kokoro-nutrition",
+   "name": "栄養と消化吸収"
+  },
+  {
+   "id": "kokoro-urine",
+   "name": "排尿と尿失禁"
+  },
+  {
+   "id": "kokoro-stool",
+   "name": "排便と便秘"
+  },
+  {
+   "id": "kokoro-bath",
+   "name": "入浴の作用"
+  },
+  {
+   "id": "kokoro-sleep",
+   "name": "睡眠のしくみ"
+  },
+  {
+   "id": "kokoro-insomnia",
+   "name": "睡眠障害と睡眠薬"
+  },
+  {
+   "id": "kokoro-will",
+   "name": "終末期の意思表示"
+  },
+  {
+   "id": "kokoro-dying",
+   "name": "死が近づいた時の変化"
+  },
+  {
+   "id": "kokoro-grief",
+   "name": "死の受容とグリーフ"
+  }
+ ],
+ "hattatsu": [
+  {
+   "id": "hattatsu-infant",
+   "name": "乳幼児の発達の目安"
+  },
+  {
+   "id": "hattatsu-attach",
+   "name": "愛着と社会的参照"
+  },
+  {
+   "id": "hattatsu-theory",
+   "name": "発達段階の理論"
+  },
+  {
+   "id": "hattatsu-disorder",
+   "name": "発達障害と子どもの心の病気"
+  },
+  {
+   "id": "hattatsu-age",
+   "name": "法律で決まっている年齢"
+  },
+  {
+   "id": "hattatsu-psych",
+   "name": "高齢者の心理と適応機制"
+  },
+  {
+   "id": "hattatsu-adapt",
+   "name": "老年期の性格と適応"
+  },
+  {
+   "id": "hattatsu-ageism",
+   "name": "エイジズム"
+  },
+  {
+   "id": "hattatsu-death",
+   "name": "死の受容と悲嘆"
+  },
+  {
+   "id": "hattatsu-memory",
+   "name": "記憶と知能の加齢変化"
+  },
+  {
+   "id": "hattatsu-sense",
+   "name": "加齢による感覚の変化"
+  },
+  {
+   "id": "hattatsu-physio",
+   "name": "生理的老化"
+  },
+  {
+   "id": "hattatsu-body",
+   "name": "老化による身体の変化"
+  },
+  {
+   "id": "hattatsu-swallow",
+   "name": "嚥下機能の変化"
+  },
+  {
+   "id": "hattatsu-frail",
+   "name": "フレイルと老年症候群"
+  },
+  {
+   "id": "hattatsu-feature",
+   "name": "高齢者の疾患の特徴"
+  },
+  {
+   "id": "hattatsu-dm",
+   "name": "糖尿病"
+  },
+  {
+   "id": "hattatsu-heart",
+   "name": "心不全と心筋梗塞"
+  },
+  {
+   "id": "hattatsu-excrete",
+   "name": "排尿・排便の障害"
+  },
+  {
+   "id": "hattatsu-joint",
+   "name": "骨・関節の病気"
+  },
+  {
+   "id": "hattatsu-disease",
+   "name": "高齢者に多い病気と症状"
+  },
+  {
+   "id": "hattatsu-life",
+   "name": "寿命と健康寿命"
+  }
+ ],
+ "ninchi": [
+  {
+   "id": "ninchi-alz",
+   "name": "アルツハイマー型認知症"
+  },
+  {
+   "id": "ninchi-vasc",
+   "name": "血管性認知症"
+  },
+  {
+   "id": "ninchi-lewy",
+   "name": "レビー小体型認知症"
+  },
+  {
+   "id": "ninchi-ftd",
+   "name": "前頭側頭型認知症"
+  },
+  {
+   "id": "ninchi-other",
+   "name": "治る認知症とその他の疾患"
+  },
+  {
+   "id": "ninchi-young",
+   "name": "若年性認知症"
+  },
+  {
+   "id": "ninchi-mci",
+   "name": "軽度認知障害"
+  },
+  {
+   "id": "ninchi-epi",
+   "name": "認知症の統計とリスク"
+  },
+  {
+   "id": "ninchi-core",
+   "name": "中核症状"
+  },
+  {
+   "id": "ninchi-bpsd",
+   "name": "BPSD"
+  },
+  {
+   "id": "ninchi-delusion",
+   "name": "妄想の種類と対応"
+  },
+  {
+   "id": "ninchi-delirium",
+   "name": "せん妄"
+  },
+  {
+   "id": "ninchi-pseudo",
+   "name": "うつ病と仮性認知症"
+  },
+  {
+   "id": "ninchi-assess",
+   "name": "認知機能の評価"
+  },
+  {
+   "id": "ninchi-drug",
+   "name": "抗認知症薬と副作用"
+  },
+  {
+   "id": "ninchi-policy",
+   "name": "認知症施策推進大綱"
+  },
+  {
+   "id": "ninchi-support",
+   "name": "地域で支える仕組み"
+  },
+  {
+   "id": "ninchi-team",
+   "name": "認知症初期集中支援チーム"
+  },
+  {
+   "id": "ninchi-tech",
+   "name": "認知症ケアの技法"
+  },
+  {
+   "id": "ninchi-care",
+   "name": "日常生活の支援と対応"
+  },
+  {
+   "id": "ninchi-decide",
+   "name": "意思決定支援と看取り"
+  },
+  {
+   "id": "ninchi-family",
+   "name": "家族への支援"
+  }
+ ],
+ "shogai": [
+  {
+   "id": "shogai-rinen",
+   "name": "ノーマライゼーションと理念"
+  },
+  {
+   "id": "shogai-shien",
+   "name": "障害者支援の考え方"
+  },
+  {
+   "id": "shogai-icf",
+   "name": "ICIDHとICF"
+  },
+  {
+   "id": "shogai-juyo",
+   "name": "障害受容と心理"
+  },
+  {
+   "id": "shogai-rehab",
+   "name": "リハビリテーションと専門職"
+  },
+  {
+   "id": "shogai-shitai",
+   "name": "肢体不自由と脊髄損傷"
+  },
+  {
+   "id": "shogai-als",
+   "name": "ALS"
+  },
+  {
+   "id": "shogai-parkinson",
+   "name": "パーキンソン病"
+  },
+  {
+   "id": "shogai-nanbyo",
+   "name": "脊髄小脳変性症などの難病"
+  },
+  {
+   "id": "shogai-naibu",
+   "name": "内部障害"
+  },
+  {
+   "id": "shogai-kankaku",
+   "name": "視覚障害と聴覚障害"
+  },
+  {
+   "id": "shogai-seishin",
+   "name": "精神障害"
+  },
+  {
+   "id": "shogai-hattatsu",
+   "name": "発達障害"
+  },
+  {
+   "id": "shogai-chiteki",
+   "name": "知的障害"
+  },
+  {
+   "id": "shogai-koji",
+   "name": "高次脳機能障害"
+  },
+  {
+   "id": "shogai-kenri",
+   "name": "障害者の権利と法律"
+  },
+  {
+   "id": "shogai-gyakutai",
+   "name": "障害者虐待防止法"
+  },
+  {
+   "id": "shogai-service",
+   "name": "障害福祉サービスと社会資源"
+  },
+  {
+   "id": "shogai-kazoku",
+   "name": "家族への支援"
+  }
+ ],
+ "iryo": [
+  {
+   "id": "iryo-seido",
+   "name": "喀痰吸引等の制度"
+  },
+  {
+   "id": "iryo-kokyu",
+   "name": "呼吸器のしくみ"
+  },
+  {
+   "id": "iryo-vital",
+   "name": "バイタルサインと救急"
+  },
+  {
+   "id": "iryo-kansen",
+   "name": "感染予防と消毒"
+  },
+  {
+   "id": "iryo-kyuinjunbi",
+   "name": "吸引の準備と物品"
+  },
+  {
+   "id": "iryo-kyuin",
+   "name": "喀痰吸引の手順"
+  },
+  {
+   "id": "iryo-kanyure",
+   "name": "気管カニューレと人工呼吸器"
+  },
+  {
+   "id": "iryo-keikan",
+   "name": "経管栄養の手順"
+  },
+  {
+   "id": "iryo-trouble",
+   "name": "経管栄養のトラブル"
+  },
+  {
+   "id": "iryo-irou",
+   "name": "経管栄養中の生活とケア"
+  },
+  {
+   "id": "iryo-shoka",
+   "name": "消化器のしくみ"
+  }
+ ],
+ "katei": [
+  {
+   "id": "katei-mokuteki",
+   "name": "介護過程の目的と意義"
+  },
+  {
+   "id": "katei-joho",
+   "name": "情報収集"
+  },
+  {
+   "id": "katei-kiroku",
+   "name": "記録とSOAP"
+  },
+  {
+   "id": "katei-assess",
+   "name": "アセスメント"
+  },
+  {
+   "id": "katei-kadai",
+   "name": "生活課題と優先順位"
+  },
+  {
+   "id": "katei-mokuhyo",
+   "name": "目標の設定"
+  },
+  {
+   "id": "katei-keikaku",
+   "name": "介護計画の立案"
+  },
+  {
+   "id": "katei-jisshi",
+   "name": "計画の実施"
+  },
+  {
+   "id": "katei-hyoka",
+   "name": "評価"
+  },
+  {
+   "id": "katei-saiassess",
+   "name": "再アセスメント"
+  },
+  {
+   "id": "katei-kaishaku",
+   "name": "事例：行動・言葉の解釈"
+  },
+  {
+   "id": "katei-minaoshi",
+   "name": "事例：支援の見直し"
+  },
+  {
+   "id": "katei-ishi",
+   "name": "意思決定支援"
+  },
+  {
+   "id": "katei-team",
+   "name": "チームアプローチ"
+  },
+  {
+   "id": "katei-jirei",
+   "name": "事例研究"
+  }
+ ],
+ "sogo": [
+  {
+   "id": "sogo-ninchisho",
+   "name": "認知症の種類と症状"
+  },
+  {
+   "id": "sogo-ninchikea",
+   "name": "認知症の人のケア"
+  },
+  {
+   "id": "sogo-noukekkan",
+   "name": "脳血管障害と高次脳機能障害"
+  },
+  {
+   "id": "sogo-sekizui",
+   "name": "脊髄損傷"
+  },
+  {
+   "id": "sogo-nanbyo",
+   "name": "パーキンソン病・ALS"
+  },
+  {
+   "id": "sogo-kansen",
+   "name": "感染症の対応"
+  },
+  {
+   "id": "sogo-shintai",
+   "name": "体の障害と病気の理解"
+  },
+  {
+   "id": "sogo-kyukyu",
+   "name": "急変時の対応"
+  },
+  {
+   "id": "sogo-chiteki",
+   "name": "知的障害・発達障害"
+  },
+  {
+   "id": "sogo-seishin",
+   "name": "精神障害の理解と支援"
+  },
+  {
+   "id": "sogo-kaigohoken",
+   "name": "介護保険の手続きと負担"
+  },
+  {
+   "id": "sogo-koureiservice",
+   "name": "高齢者の施設とサービス"
+  },
+  {
+   "id": "sogo-shogaiservice",
+   "name": "障害福祉サービスの種類"
+  },
+  {
+   "id": "sogo-shogaiseido",
+   "name": "障害者の制度と手続き"
+  },
+  {
+   "id": "sogo-kenri",
+   "name": "成年後見と金銭管理"
+  },
+  {
+   "id": "sogo-chiiki",
+   "name": "地域の支え合いと社会資源"
+  },
+  {
+   "id": "sogo-keikaku",
+   "name": "介護計画と記録"
+  },
+  {
+   "id": "sogo-shienriron",
+   "name": "支援の考え方"
+  },
+  {
+   "id": "sogo-jiritsudo",
+   "name": "自立度・重症度の判定"
+  },
+  {
+   "id": "sogo-comm",
+   "name": "伝え方とコミュニケーション"
+  },
+  {
+   "id": "sogo-gijutsu",
+   "name": "移動・食事の介護技術"
+  },
+  {
+   "id": "sogo-renkei",
+   "name": "専門職とチームの連携"
+  }
+ ]
+}
