@@ -7,8 +7,9 @@
 //            flag?:true, ft?:★を変えた日時, u?:1（自信なし）, ut?:自信なしを変えた日時,
 //            h?:[(ミリ秒-H0MS)*2+正誤, …]（過去問だけ、直近3回。前の版の日番号・秒の形は読む時にミリ秒へ直す） } },
 //     days: { "2026-11-25": 23 },          // 日ごとの解いた数（その端末の日付）
-//     settings: { font:0|1|2, goal:5-200, at:変えた日時ms, goalSet?:bool, parts?:["A","B","C"] },
+//     settings: { font:0|1|2|3（小・中・大・特大）, goal:5-200, at:変えた日時ms, goalSet?:bool, parts?:["A","B","C"] },
 //     memos: { "<ID>": { t:"自分のメモ", at:日時ms } },   // t が空 = 消した
+//     read: { "<まとめ表のカードID>": { r:1（読んだ）|0（外した）, at:日時ms } }, // 前の版の記録には無い
 //     pred: { "2026-11-25": [72, 日時ms] }, // その日の合格予測点（総合）
 //     gen・gat・gdev: 世代 = (記録を消した回数, 消した時刻, 消した端末ID)。この組のいちばん新しい物だけを使う。
 //     ex: [採点した模試の答案ID]（同じ答案を2回数えない）
@@ -69,7 +70,7 @@ export function partLine(exam, pt, pass) {
 export const lineText = l => l == null ? "—" : Number.isInteger(l) ? `${l}` : `${l}（${Math.ceil(l)}点以上）`;
 
 export function emptyProgress() {
-  return { v: 1, q: {}, days: {}, settings: { font: 1, goal: 20, at: 0 }, memos: {}, pred: {}, gen: 0, gat: 0, gdev: "", ex: [] };
+  return { v: 1, q: {}, days: {}, settings: { font: 1, goal: 20, at: 0 }, memos: {}, read: {}, pred: {}, gen: 0, gat: 0, gdev: "", ex: [] };
 }
 
 export function dayKey(ms) {
@@ -129,6 +130,10 @@ export function setUnsure(p, id, on, now, view = null) {
 
 export function setMemo(p, id, text, now, seenAt = 0) {
   (p.memos ||= {})[id] = { t: String(text).slice(0, MEMO_MAX), at: Math.max(now, (seenAt || 0) + 1) };
+}
+// まとめ表の「読んだ」印。メモと同じく、見ていた時刻より必ず後にする（新しい方を使う）
+export function setNoteRead(p, id, on, now, seenAt = 0) {
+  (p.read ||= {})[id] = { r: on ? 1 : 0, at: Math.max(now, (seenAt || 0) + 1) };
 }
 
 export const dueAt = e => e.u ? Math.min(e.due, utOf(e) + INTERVALS[0]) : e.due;
@@ -417,12 +422,16 @@ export const sessRetag = (map, from, to) => Object.fromEntries(Object.entries(ma
 // 出題数が分からない時（countHold）は保存しない（保留を0点として残さない）
 export const predEntry = (stored, pr, now) => pr?.ready && !countHold(pr) && stored?.[0] !== pr.score ? [pr.score, Math.max(now, (stored?.[1] || 0) + 1)] : null;
 // 記録の状態の文
-export function syncMessage({ localOk, mode, sync }) {
+// standalone: Artifact の外（GitHub Pages など。window.claude が無い）。そこではアカウントが無いのが当たり前なので、落ち着いた言葉にする
+export function syncMessage({ localOk, mode, sync, standalone }) {
   if (!localOk) return "この端末に記録を保存できませんでした（容量がいっぱいなど）。画面を閉じると消えるおそれがあります。下の「書き出す」で控えを取ってください。";
   if (mode === "pending") return "記録を読み込んでいます…";
+  if (mode === "local" && standalone) return "記録はこの端末に保存されます。";
   if (mode === "local") return "アカウントを確かめられなかったので、この端末だけに記録しています。この分はアカウントの記録とは合わせません。";
   return { cloud: "記録はアカウントにも保存しています。スマホとPCで同じ記録が使えます。", local: "記録はこの端末に保存しています。", slow: "アカウントへの保存に時間がかかっています。この端末には保存されています。終わってから続きを送ります。", error: "アカウントへの保存に失敗しました。この端末には保存されています。次の保存の時にもう一度試します。", full: "この端末の記録が大きくなりすぎたため、アカウントへの保存を止めました。この端末には保存されています。" }[sync] || "";
 }
+
+const standalone = () => !globalThis.window?.claude?.use;
 
 // ---------- 記録の検証（端末・db の各文書の、すべての入口で使う） ----------
 const num = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
@@ -456,10 +465,12 @@ export function cleanProgress(raw) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(k) && num(v, 0, 1e5)) out.days[k] = Math.floor(v);
   if (raw.memos && typeof raw.memos === "object") for (const [id, m] of Object.entries(raw.memos))
     if (idOk(id) && m && typeof m.t === "string" && num(m.at, 0, 1e14)) out.memos[id] = { t: m.t.slice(0, MEMO_MAX), at: m.at };
+  if (raw.read && typeof raw.read === "object") for (const [id, m] of Object.entries(raw.read))
+    if (idOk(id) && m && (m.r === 0 || m.r === 1) && num(m.at, 0, 1e14)) out.read[id] = { r: m.r, at: m.at };
   if (raw.pred && typeof raw.pred === "object") for (const [k, v] of Object.entries(raw.pred))
     if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Array.isArray(v) && num(v[0], 0, 125) && num(v[1], 0, 1e14)) out.pred[k] = [Math.round(v[0]), v[1]];
   const s = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
-  out.settings = { font: [0, 1, 2].includes(s.font) ? s.font : 1, goal: num(s.goal, 5, 200) ? Math.round(s.goal) : 20, at: num(s.at, 0, 1e14) ? s.at : 0 };
+  out.settings = { font: [0, 1, 2, 3].includes(s.font) ? s.font : 1, goal: num(s.goal, 5, 200) ? Math.round(s.goal) : 20, at: num(s.at, 0, 1e14) ? s.at : 0 };
   if (typeof s.goalSet === "boolean") out.settings.goalSet = s.goalSet;
   if (Array.isArray(s.parts)) { const ps = ["A", "B", "C"].filter(x => s.parts.includes(x)); if (ps.length) out.settings.parts = ps; }
   return out;
@@ -469,12 +480,12 @@ export function cleanProgress(raw) {
 // 時刻はミリ秒。同じ時刻なら端末IDの大きい方を新しいとみなす（どの端末でも同じ答えになる）。
 const later = (t1, d1, t2, d2) => t1 > t2 || (t1 === t2 && (d1 || "") > (d2 || ""));
 // いちばん新しい世代の組 (gen, gat, gdev) と同じ組の記録だけを使う。回数と日ごとの数は足す。
-// 正誤・復習予定は答えた日時、★は ft、自信なしは ut、メモ・予測・設定は at の新しい方。
+// 正誤・復習予定は答えた日時、★は ft、自信なしは ut、メモ・読んだ印・予測・設定は at の新しい方。
 export function combineSources(list) {
   list = list.filter(Boolean);
   const top = list.reduce((t, p) => genCmp(p, t) > 0 ? p : t, emptyProgress());
   list = list.filter(p => genCmp(p, top) === 0);
-  const out = emptyProgress(), acc = {}, md = {}, pd = {}, ex = new Set();
+  const out = emptyProgress(), acc = {}, md = {}, rd = {}, pd = {}, ex = new Set();
   Object.assign(out, genOf(top));
   let best = null;
   for (const p of list) {
@@ -488,6 +499,7 @@ export function combineSources(list) {
       if (!a._u || later(e.ut || 0, d, a._u.ut || 0, a.ud)) { a._u = e; a.ud = d; }
     }
     for (const [id, m] of Object.entries(p.memos || {})) if (!out.memos[id] || later(m.at, d, out.memos[id].at, md[id])) { out.memos[id] = { ...m }; md[id] = d; }
+    for (const [id, m] of Object.entries(p.read || {})) if (!out.read[id] || later(m.at, d, out.read[id].at, rd[id])) { out.read[id] = { ...m }; rd[id] = d; }
     for (const [k, v] of Object.entries(p.days || {})) out.days[k] = (out.days[k] || 0) + v;
     for (const [k, v] of Object.entries(p.pred || {})) if (!out.pred[k] || later(v[1], d, out.pred[k][1], pd[k])) { out.pred[k] = [...v]; pd[k] = d; }
     if (!best || later(p.settings?.at || 0, d, best.settings?.at || 0, best.dev)) best = p;
@@ -518,6 +530,7 @@ export function slimForSync(p) {
 // 後ろの5つが全部 0 なら省く。v:2（前の版の端末の文書）は時刻が秒。v:3 までは履歴が日番号（cleanProgress で直す）。v:4 は seq を持つ。
 // v:4 は短くするため、復習の時刻を last との差、★・自信なしの時刻を rel（0 = 無し、奇数 = last 以後、偶数 = last より前）で持つ。
 // v:5 は履歴（ミリ秒）を、最後に答えた時刻の値からの差 + 1 で持つ（最後の答えは 1 か 2）。文書に ids（含めた操作ID）を持つ。
+// 読んだ印（read: { ID: [r, at] }）は v:5 のまま、ある時だけ入れる（前の版の端末は知らない鍵を読まないだけ）。
 const rel = (v, last) => !v ? 0 : v >= last ? (v - last) * 2 + 1 : (last - v) * 2 + 2;
 const unrel = (x, last) => typeof x !== "number" ? NaN : !x ? 0 : x % 2 ? last + (x - 1) / 2 : last - (x - 2) / 2;
 export function packProgress(p) {
@@ -527,7 +540,9 @@ export function packProgress(p) {
     const more = [e.flag ? 1 : 0, rel(e.ft, e.last), e.u ? 1 : 0, rel(e.ut, e.last), ...(e.h || []).map(v => hb - v)];
     q[id] = more.some(v => v !== 0) ? a.concat(more) : a;
   }
+  const read = Object.entries(p.read || {});
   return { q, days: p.days, memos: Object.fromEntries(Object.entries(p.memos).map(([k, m]) => [k, [m.t, m.at]])),
+    ...(read.length ? { read: Object.fromEntries(read.map(([k, m]) => [k, [m.r, m.at]])) } : {}),
     pred: p.pred, settings: p.settings, ...genOf(p), ex: p.ex || [] };
 }
 export function unpackProgress(doc) {
@@ -544,7 +559,7 @@ export function unpackProgress(doc) {
     q[id] = e;
   }
   const pairs = (o, f) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, f(v)]));
-  return { q, days: x.days, memos: pairs(x.memos, v => ({ t: v[0], at: ms(v[1]) })), pred: pairs(x.pred, v => [v[0], ms(v[1])]), settings: x.settings, gen: x.gen, gat: x.gat, gdev: x.gdev, ex: x.ex };
+  return { q, days: x.days, memos: pairs(x.memos, v => ({ t: v[0], at: ms(v[1]) })), read: pairs(x.read, v => ({ r: v[0], at: ms(v[1]) })), pred: pairs(x.pred, v => [v[0], ms(v[1])]), settings: x.settings, gen: x.gen, gat: x.gat, gdev: x.gdev, ex: x.ex };
 }
 export function docBody(p, now, seq = 0, ids = []) {
   let body = { v: 5, p: packProgress(p), seq, ids, savedAt: now };
@@ -586,7 +601,7 @@ export function mineOf(loc) {
 export function addOp(loc, fn, now, id = newOpId()) {
   const mine = mineOf(loc), d = { ...emptyProgress(), ...genOf(loc.base) };
   fn(d, mine);
-  const empty = !Object.keys(d.q).length && !Object.keys(d.days).length && !Object.keys(d.memos).length && !Object.keys(d.pred).length && !d.settings.at && !d.ex.length;
+  const empty = !Object.keys(d.q).length && !Object.keys(d.days).length && !Object.keys(d.memos).length && !Object.keys(d.read).length && !Object.keys(d.pred).length && !d.settings.at && !d.ex.length;
   return empty ? loc : { ...loc, ops: [...loc.ops, [Math.max(now, lastSeq(loc) + 1), d, id]] };
 }
 // 端末に保存してある値（raw）と手元の値（cur）のどちらを使うか。保存に失敗した手元の分も、鍵の無いブラウザーの別のタブの分も失わない:
@@ -647,10 +662,11 @@ export function openMine(get, uid, makeId) {
 const touched = e => Math.max(e.last, e.ft || 0, e.ut || 0);
 export function mergeSame(a, b) {
   if (!b || genCmp(a, b) !== 0) return a;
-  const out = { ...a, q: { ...a.q }, days: { ...a.days }, memos: { ...a.memos }, pred: { ...a.pred } };
+  const out = { ...a, q: { ...a.q }, days: { ...a.days }, memos: { ...a.memos }, read: { ...a.read }, pred: { ...a.pred } };
   for (const [id, e] of Object.entries(b.q)) { const x = out.q[id]; if (!x || e.n > x.n || (e.n === x.n && touched(e) > touched(x))) out.q[id] = e; }
   for (const [k, v] of Object.entries(b.days)) out.days[k] = Math.max(out.days[k] || 0, v);
   for (const [id, m] of Object.entries(b.memos)) if (!out.memos[id] || m.at > out.memos[id].at) out.memos[id] = m;
+  for (const [id, m] of Object.entries(b.read || {})) if (!out.read[id] || m.at > out.read[id].at) out.read[id] = m;
   for (const [k, v] of Object.entries(b.pred)) if (!out.pred[k] || v[1] > out.pred[k][1]) out.pred[k] = v;
   if ((b.settings?.at || 0) > (a.settings?.at || 0)) out.settings = b.settings;
   return stable(out) === stable(a) ? a : out;
@@ -878,7 +894,7 @@ const S = {
   themes: {}, themeById: {}, tags: {}, themeQs: {}, oxRef: {}, noteRef: {}, gRef: {}, gloss: [], gById: {}, glossView: "card", glossSort: "kana", openG: null,
   counts: {}, latest: null, tt: null, oxDone: {}, notesDone: {},
   prog: emptyProgress(), mine: emptyProgress(), loc: emptyLoc(null), srcs: {}, mode: "pending", uid: null, key: PRE_KEY, dev: null, localOk: true, preHeld: false, genSeen: null, sessOk: true, draft: null, loaded: {}, stack: [], order: "seq", pastView: "exam", openExam: null, openSubj: null, openMock: null, themeSubj: "",
-  oxSubj: null, noteSubj: null, noteCard: null, hide: true, shown: {}, confirmReset: false, peek: null,
+  oxSubj: null, noteSubj: null, noteCard: null, hide: true, shown: {}, whyOpen: {}, confirmReset: false, peek: null,
   exportText: "", msg: "", sync: "local", query: "", dailyOpen: false, ai: null, fresh: null,
 };
 
@@ -1218,6 +1234,11 @@ const mark = (v, yes, no) => v == null ? "—" : v ? `<span class="ok-t">${yes}<
 const CHEER = ["今日も、1問からで大丈夫です", "すきま時間の積み重ねが、力になります", "迷った問題こそ、覚えるチャンスです",
   "休んだ日があっても、また今日から", "解説を読む時間も、立派な勉強です", "昨日より、ひとつ分かることが増えれば十分です", "自分のペースで、続けていきましょう"];
 
+// 過去問を読み込み中の表示。通信で取れなかった時は、その場でやり直せるボタンを出す
+const loadingPast = () => Load.failed.has("past")
+  ? `<p class="empty">過去問を読み込めませんでした。電波の良い所で、もう一度読み込んでください。</p><button class="btn" data-act="retryLoad">もう一度読み込む</button>`
+  : `<p class="empty">過去問を読み込み中…</p>`;
+
 function viewHome() {
   const t = now(), p = S.prog;
   const today = p.days[dayKey(t)] || 0;
@@ -1237,9 +1258,10 @@ function viewHome() {
     <p class="cheer">${CHEER[dayNo(t) % CHEER.length]}</p>
   </section>
   ${S.mode === "pending" ? `<p class="sync">記録を読み込んでいます…</p>` : ""}
-  ${!S.localOk || S.mode === "local" ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${esc(syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync }))}</span></p>` : ""}
+  ${S.localOk && S.mode === "local" && standalone() ? `<p class="fine">${esc(syncMessage({ localOk: true, mode: "local", standalone: true }))}</p>`
+    : !S.localOk || S.mode === "local" ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${esc(syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync }))}</span></p>` : ""}
   ${S.sessOk ? "" : `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>途中の答えをこの端末に保存できませんでした（容量がいっぱいなど）。解いている束を閉じると、途中から再開できないおそれがあります。</span></p>`}
-  ${S.past ? viewPredict(pr) : `<p class="empty">過去問を読み込み中…</p>`}
+  ${resume ? `<button class="resume" data-act="resume" ${S.mode === "pending" ? "disabled" : ""}>${svg('<path d="M8 5v14l11-7z"/>')}<span><b>続きから</b><small>${S.mode === "pending" ? "記録を読み込み中…（終わると再開できます）" : `${esc(resume.title)}　${resume.i + 1}/${resume.items.length}問目`}</small></span></button>` : ""}
   <section class="card quota">
     <div class="quota-ring">${ring(today / goal, `今日のノルマ ${today} / ${goal}問`)}<div class="quota-num"><b class="num">${today}</b><small>/ ${goal}問</small></div></div>
     <div class="quota-side">
@@ -1249,7 +1271,7 @@ function viewHome() {
     </div>
     <button class="btn primary" data-act="quota" ${S.past ? "" : "disabled"}>${today >= goal ? "もう少し解く（10問）" : `ノルマを始める（${Math.min(20, goal - today)}問）`}</button>
   </section>
-  ${resume ? `<button class="resume" data-act="resume" ${S.mode === "pending" ? "disabled" : ""}>${svg('<path d="M8 5v14l11-7z"/>')}<span><b>続きから</b><small>${S.mode === "pending" ? "記録を読み込み中…（終わると再開できます）" : `${esc(resume.title)}　${resume.i + 1}/${resume.items.length}問目`}</small></span></button>` : ""}
+  ${S.past ? viewPredict(pr) : loadingPast()}
   <div class="duo">
     <button class="review ${due ? "" : "is-empty"}" data-act="review" ${due ? "" : "disabled"}>
       <span class="label">今日の復習</span><span class="big num">${due}<small>問</small></span>
@@ -1297,7 +1319,7 @@ function viewPredict(pr) {
       ${zs.zero.length || zs.untouched.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${zs.zero.length ? `正答0の群: ${zs.zero.map(esc).join("、")}。` : ""}${zs.untouched.length ? `未着手の群: ${zs.untouched.map(esc).join("、")}。` : ""}1群でも0点だと、点が届いても不合格です。</span></p>` : ""}`
       : `<p class="need">あと <b class="num">${pr.need}</b> 問で予測が出ます</p><p class="fine center">過去問を${PRED_MIN}問答えると、科目群ごとの正答率と本番の出題数から点を出します。</p>`}
     <div class="parts3">${parts}</div>
-    <p class="fine">第39回の基準点は試験のあとに決まるので、これは目安です。パートの基準点は第38回の公式（A 32.23・B 20.43・C 11.33点）を使っています。パート合格は、総合で届かなかった時に、そのパートの基準点以上で、かつそのパートの科目群すべてで得点があれば認められます。</p>
+    <details class="note-fold"><summary>基準点の見方</summary><p class="fine">第39回の基準点は試験のあとに決まるので、これは目安です。パートの基準点は第38回の公式（A 32.23・B 20.43・C 11.33点）を使っています。パート合格は、総合で届かなかった時に、そのパートの基準点以上で、かつそのパートの科目群すべてで得点があれば認められます。</p></details>
   </section>`;
 }
 
@@ -1378,7 +1400,7 @@ const themeList = subj => Object.entries(S.themes).filter(([s]) => !subj || s ==
   .flatMap(([s, arr]) => arr.map(t => ({ ...t, subj: s, n: (S.themeQs[t.id] || []).length }))).filter(t => t.n);
 
 function viewPast() {
-  if (!S.past) return `<p class="empty">過去問を読み込み中…</p>`;
+  if (!S.past) return loadingPast();
   const p = S.prog;
   const hasThemes = Object.keys(S.themes).length > 0;
   const seg = `<div class="chips" role="tablist">${[["exam", "回別"], ["subj", "科目・テーマ"], ...(hasThemes ? [["theme", "頻出テーマ"]] : [])].map(([v, l]) =>
@@ -1411,7 +1433,7 @@ function viewPast() {
       return `<div class="row-wrap ${open ? "open" : ""}">
         <button class="row" data-act="openSubj" data-v="${s.id}" aria-expanded="${open}" ${ids.length ? "" : "disabled"}>
         <div class="row-main"><b>${s.name}</b><small>パート${s.part}・${ids.length}問・解いた ${st.done}問</small></div>
-        <div class="row-side">${bar(st.rate)}<span class="num">${pct(st.rate)}</span></div></button>
+        <div class="row-side">${bar(st.rate)}<span class="num">${pct(st.rate)}</span></div>${CHEV}</button>
         ${open ? `<div class="row-panel"><button class="btn primary" data-act="startSubj" data-v="${s.id}">${s.name}を「${ORDERS.find(o => o[0] === S.order)[1]}」で解く</button>
           ${th.length ? `<p class="label">テーマを選ぶ（出題の多い順）</p><div class="list">${themeRows(th, false)}</div>` : ""}</div>` : ""}
       </div>`;
@@ -1442,7 +1464,7 @@ function mockButtons(exam) {
 }
 
 function viewMock() {
-  if (!S.past) return `<p class="empty">過去問を読み込み中…</p>`;
+  if (!S.past) return loadingPast();
   const exams = S.past.exams.slice().sort((a, b) => b.exam - a.exam);
   return `<section class="card mini-card">
     <p class="label">ミニ模試</p><p class="big">${MINI.n}問<small>・${MINI.min}分</small></p>
@@ -1539,19 +1561,25 @@ function viewGItem(s, it) {
 }
 
 // ---------- まとめ表 ----------
+// 科目のまとめ表を、一覧に出す順のまとまりに分ける（前後の表もこの順でたどる）
+function noteGroups(subj) {
+  const nt = S.notes[subj], cards = nt?.cards || [];
+  const byId = Object.fromEntries(cards.map(c => [c.id, c])), used = new Set();
+  const groups = (nt?.map || []).map(g => ({ ...g, cs: g.cards.map(id => byId[id]).filter(c => c && !used.has(c.id) && used.add(c.id)) })).filter(g => g.cs.length);
+  const rest = cards.filter(c => !used.has(c.id));
+  if (rest.length && groups.length) groups.push({ name: "そのほか", cs: rest });
+  return { cards, groups };
+}
+
 function viewNotes() {
   if (S.noteCard) {
     const card = (S.notes[S.noteSubj]?.cards || []).find(c => c.id === S.noteCard);
     if (card) return viewCard(card, S.noteSubj, "noteBack");
   }
   if (S.noteSubj) {
-    const nt = S.notes[S.noteSubj], cards = nt?.cards || [];
+    const { cards, groups } = noteGroups(S.noteSubj);
     const row = c => `<button class="row" data-act="noteCard" data-v="${esc(c.id)}">
-        <div class="row-main"><b>${esc(c.title)}</b><small>${esc(c.lead || "")}</small></div><div class="row-side">${c.ill ? `<span class="figtag">絵</span>` : c.fig ? `<span class="figtag">図</span>` : ""}<span class="num">${c.rows.length}行</span></div></button>`;
-    const byId = Object.fromEntries(cards.map(c => [c.id, c])), used = new Set();
-    const groups = (nt?.map || []).map(g => ({ ...g, cs: g.cards.map(id => byId[id]).filter(c => c && !used.has(c.id) && used.add(c.id)) })).filter(g => g.cs.length);
-    const rest = cards.filter(c => !used.has(c.id));
-    if (rest.length && groups.length) groups.push({ name: "そのほか", cs: rest });
+        <div class="row-main"><b>${esc(c.title)}</b><small>${esc(c.lead || "")}</small></div><div class="row-side">${c.ill ? `<span class="figtag">絵</span>` : c.fig ? `<span class="figtag">図</span>` : ""}<span class="num">${c.rows.length}行</span><span class="readmk">${S.prog.read?.[c.id]?.r ? `✓<span class="sr">読んだ</span>` : ""}</span></div></button>`;
     const body = groups.length
       ? `<nav class="smap" aria-label="この科目の全体図">${groups.map((g, i) => `<button class="smap-i" data-act="secJump" data-v="sec-${i}"><span class="num">${i + 1}</span><b>${esc(g.name)}</b><small>${g.cs.length}枚</small></button>`).join("")}</nav>
         ${groups.map((g, i) => `<section class="ssec" id="sec-${i}"><h2 class="ssec-h"><span class="num">${i + 1}</span>${esc(g.name)}</h2>${g.lead ? `<p class="fine">${esc(g.lead)}</p>` : ""}<div class="list">${g.cs.map(row).join("")}</div></section>`).join("")}`
@@ -1561,8 +1589,8 @@ function viewNotes() {
   }
   return `<h1 class="title">まとめ表</h1><p class="lead">表の右の列をかくして、タップで1つずつ確かめられます。</p>
   <div class="grid">${SUBJECTS.map(s => {
-    const n = S.notes[s.id]?.cards?.length || 0;
-    return `<button class="tile" data-act="noteSubj" data-v="${s.id}" ${n ? "" : "disabled"}><b>${s.name}</b><small>${n ? `${n}枚` : "準備中"}</small></button>`;
+    const cs = S.notes[s.id]?.cards || [], n = cs.length, k = cs.filter(c => S.prog.read?.[c.id]?.r).length;
+    return `<button class="tile" data-act="noteSubj" data-v="${s.id}" ${n ? "" : "disabled"}><b>${s.name}</b><small>${n ? `${n}枚${k ? `・読んだ ${k}枚` : ""}` : "準備中"}</small>${k ? `<span class="bar good" role="img" aria-label="読んだ ${k} / ${n}枚"><span style="width:${Math.round(k / n * 100)}%"></span></span>` : ""}</button>`;
   }).join("")}</div>`;
 }
 
@@ -1574,7 +1602,7 @@ function viewCard(c, subj, backAct) {
     const k = `${c.id}:${r}`, on = S.shown[k];
     return `<td class="mask ${on ? "on" : ""}"><button data-act="cell" data-v="${esc(k)}" aria-label="${on ? esc(v) : "かくした答え。タップで見る"}">${on ? esc(v) : "見る"}</button></td>`;
   };
-  return `<button class="back" data-act="${backAct}">${svg('<path d="m14 6-6 6 6 6"/>')}${backAct === "peekBack" ? "問題にもどる" : SUBJ[subj]?.name || "科目の一覧"}</button>
+  return `${backAct === "peekBack" ? "" : `<button class="back" data-act="${backAct}">${svg('<path d="m14 6-6 6 6 6"/>')}${SUBJ[subj]?.name || "科目の一覧"}</button>`}
   <h1 class="title">${esc(c.title)}</h1>${c.lead ? `<p class="lead">${esc(c.lead)}</p>` : ""}
   ${c.point.length ? `<section class="nsec"><h2>単元の要点</h2>${c.point.map(t => `<p>${esc(t)}</p>`).join("")}</section>` : ""}
   <div class="seg"><button data-act="hide" data-v="0" aria-selected="${!S.hide}">ぜんぶ見る</button><button data-act="hide" data-v="1" aria-selected="${S.hide}">右の列をかくす</button></div>
@@ -1583,7 +1611,16 @@ function viewCard(c, subj, backAct) {
   ${S.hide ? `<button class="btn small" data-act="revealAll" data-subj="${esc(subj)}" data-v="${esc(c.id)}">かくした所をすべて開く／閉じる</button>` : ""}
   ${c.exam.length ? `<section class="nsec"><h2>試験対策の要点</h2><ul>${c.exam.map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}
   ${c.tips?.length ? `<section class="nsec quiet"><h2>覚え方</h2><ul>${c.tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}
-  ${refs.length ? `<button class="btn primary" data-act="refs" data-v="${esc(refs.join(","))}" data-title="${esc(c.title)}">この表で解ける過去問 ${refs.length}問</button>` : ""}`;
+  ${refs.length ? `<button class="btn primary" data-act="refs" data-v="${esc(refs.join(","))}" data-title="${esc(c.title)}">この表で解ける過去問 ${refs.length}問</button>` : ""}
+  ${S.prog.read?.[c.id]?.r ? `<button class="readbtn" data-act="noteRead" data-v="${esc(c.id)}" aria-pressed="true">✓ 読んだ</button>` : `<button class="readbtn" data-act="noteRead" data-v="${esc(c.id)}" aria-pressed="false">読んだ印をつける</button>`}
+  ${backAct === "noteBack" ? cardNav(c, subj) : ""}`;
+}
+// 同じ科目の前の表・次の表（一覧と同じ順）
+function cardNav(c, subj) {
+  const { cards, groups } = noteGroups(subj), list = groups.length ? groups.flatMap(g => g.cs) : cards, i = list.findIndex(x => x.id === c.id);
+  if (i < 0 || list.length < 2) return "";
+  const go = (x, label) => x ? `<button class="btn" data-act="noteCard" data-v="${esc(x.id)}">${label}<small class="btn-sub">${esc(x.title)}</small></button>` : "<span></span>";
+  return `<nav class="cardnav" aria-label="同じ科目の表">${go(list[i - 1], "← 前の表")}${go(list[i + 1], "次の表 →")}</nav>`;
 }
 
 // 図の説明（s）は、表の右の列と同じく「かくす」の時にタップで見る形にする
@@ -1738,13 +1775,14 @@ function viewFig(c) {
 function viewPeek() {
   const c = (S.notes[S.peek.subj]?.cards || []).find(x => x.id === S.peek.id);
   return `<header class="sbar"><button class="iconbtn" data-act="peekBack" aria-label="問題にもどる">${svg('<path d="m14 6-6 6 6 6"/>')}</button><div class="sprog"><b>まとめ表</b></div><span></span></header>
-    <div class="sbody">${c ? viewCard(c, S.peek.subj, "peekBack") : `<p class="empty">この表は見つかりませんでした。</p>`}</div>`;
+    <div class="sbody">${c ? viewCard(c, S.peek.subj, "peekBack") : `<p class="empty">この表は見つかりませんでした。</p>`}</div>
+    <footer class="sfoot"><button class="btn next" data-act="peekBack">${svg('<path d="m14 6-6 6 6 6"/>')}問題にもどる</button></footer>`; // 本文の「この表で解ける過去問」と同じ色の大きなボタンが並ばないよう、白地にする
 }
 
 // ---------- 検索 ----------
 function viewSearch() {
   return `<h1 class="title">検索</h1>
-  <div class="searchbox">${svg(ICON.search)}<input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="例: ノーマライゼーション　褥瘡" value="${esc(S.query)}" aria-label="ことばで探す"></div>
+  <div class="searchbox">${svg(ICON.search)}<input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="例: ノーマライゼーション　褥瘡" value="${esc(S.query)}" aria-label="ことばで探す"><button class="sclear" data-act="clearQ" aria-label="検索のことばを消す">${svg('<path d="M7 7l10 10M17 7 7 17"/>')}</button></div>
   <p class="fine">用語、過去問の問題文・選択肢、一問一答、まとめ表をこの端末の中で探します。ひらがなでも探せます。空白で区切ると、すべてを含む物を探します。</p>
   <div id="sres">${searchResults()}</div>`;
 }
@@ -1812,7 +1850,7 @@ function viewStats() {
     const g = S.gById[id]; return g ? `用語　${esc(g.term)}` : esc(id);
   };
   const pr = pred(), vd = verdict(pr, myParts());
-  const syncText = syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync });
+  const syncText = syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync, standalone: standalone() });
   const g = dailyGoal(p, myIds(), t);
   return `<h1 class="title">分析</h1>
   <p class="sync ${!S.localOk ? "error" : S.mode === "user" ? S.sync : "local"}">${syncText}</p>
@@ -1837,7 +1875,7 @@ function viewStats() {
   <h2 class="h">設定</h2>
   <div class="setting"><span>受けるパート</span><div class="chips">${["A", "B", "C"].map(pt => `<button class="chip" data-act="part" data-v="${pt}" aria-pressed="${myParts().includes(pt)}">パート${pt}</button>`).join("")}</div></div>
   <p class="fine">去年までにパート合格した人は、受けるパートだけを選ぶと、演習・ノルマ・模試がそのパートだけになります。</p>
-  <div class="setting"><span>文字の大きさ</span><div class="seg">${["小", "中", "大"].map((l, i) => `<button data-act="font" data-v="${i}" aria-selected="${(p.settings.font ?? 1) === i}">${l}</button>`).join("")}</div></div>
+  <div class="setting"><span>文字の大きさ</span><div class="seg">${["小", "中", "大", "特大"].map((l, i) => `<button data-act="font" data-v="${i}" aria-selected="${(p.settings.font ?? 1) === i}">${l}</button>`).join("")}</div></div>
   <div class="setting"><span>画面の明るさ</span><div class="seg">${LOOKS.map(([v, l]) => `<button data-act="look" data-v="${v}" aria-selected="${look === v}">${l}</button>`).join("")}</div></div>
   <p class="fine">「自動」は、スマホやパソコンのダークモードの設定に合わせます。選んだ明るさは、この端末だけに覚えます。</p>
   <div class="setting"><span>1日の目標</span><div class="seg"><button data-act="goalMode" data-v="auto" aria-selected="${!g.manual}">自動 ${g.auto}問</button><button data-act="goalMode" data-v="manual" aria-selected="${g.manual}">自分で決める</button></div></div>
@@ -1852,12 +1890,14 @@ function viewStats() {
   <h2 class="h">記録を消す</h2>
   ${RO() ? `<p class="fine">このタブは見るだけなので消せません。</p><button class="btn" disabled>記録をすべて消す…</button>`
     : S.mode === "pending" ? `<p class="fine">記録を読み込んでいる間（最長10秒）は消せません。読み込みが終わると押せます。</p><button class="btn" disabled>記録をすべて消す…</button>`
-    : S.confirmReset ? `<div class="confirm"><p>解いた回数・復習の予定・ブックマーク・メモ・予測点・日ごとの数・途中の答えを、すべての端末で消します。元に戻せません。</p><p class="fine">ほかの端末で、消したことがまだ届いていない間に答えた分も、届いた時に消えます。</p><div class="io"><button class="btn danger" data-act="reset">消す</button><button class="btn" data-act="resetCancel">やめる</button></div></div>`
+    : S.confirmReset ? `<div class="confirm"><p>解いた回数・復習の予定・ブックマーク・メモ・読んだ印・予測点・日ごとの数・途中の答えを、すべての端末で消します。元に戻せません。</p><p class="fine">ほかの端末で、消したことがまだ届いていない間に答えた分も、届いた時に消えます。</p><div class="io"><button class="btn danger" data-act="reset">消す</button><button class="btn" data-act="resetCancel">やめる</button></div></div>`
     : `<button class="btn" data-act="resetAsk">記録をすべて消す…</button>`}
   <p class="fine">過去問は公益財団法人 社会福祉振興・試験センターが公表した問題です（第31回の一部は公開サイトの写し）。解説・一問一答・まとめ表・テーマ分けはこのアプリ独自のもので、試験センターとは関係ありません。</p>`;
 }
 
 // ---------- 解く画面 ----------
+// 全員正解の問題は答えなくても正解（模試の未回答に数えない）
+const allRight = it => it.t === "q" && S.qById[it.id]?.ans.length === 0;
 function viewSession(s) {
   if (s.done) return viewResult(s);
   const it = s.items[s.i], e = S.prog.q[it.id];
@@ -1868,7 +1908,7 @@ function viewSession(s) {
   }
   const head = `<header class="sbar">
     <button class="iconbtn" data-act="close" aria-label="やめる（ここまでの記録は残ります）">${svg('<path d="M6 6l12 12M18 6 6 18"/>')}</button>
-    <div class="sprog"><span class="num">${s.i + 1} / ${s.items.length}</span>${timer}<span class="track"><span style="width:${(s.i + 1) / s.items.length * 100}%"></span></span></div>
+    <div class="sprog"><span class="stitle">${esc(s.title)}</span><span class="num">${s.i + 1} / ${s.items.length}</span>${timer}<span class="track"><span style="width:${(s.i + 1) / s.items.length * 100}%"></span></span></div>
     <button class="iconbtn star ${e?.flag ? "on" : ""}" data-act="flag" aria-pressed="${!!e?.flag}" aria-label="ブックマーク">${svg('<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>')}</button>
   </header>`;
   if (it.t === "g") return head + viewGItem(s, it);
@@ -1879,15 +1919,17 @@ function viewSession(s) {
   const nextLabel = s.mode === "exam" ? (last ? "採点する" : "次へ") : !last ? "次へ" : nested ? "もとの画面にもどる" : "結果を見る";
   const canNext = answered || s.mode === "exam";
   const fresh = S.fresh === it.id ? "fresh" : "";
+  const blankN = s.mode === "exam" && last ? s.items.filter(x => s.ans[x.id] == null && !allRight(x)).length : 0; // 結果の画面の「答えなかった問題」と同じ数え方
   const prev = s.i > 0 ? `<button class="btn prev" data-act="prev" aria-label="前の問題へ">${svg('<path d="m14 6-6 6 6 6"/>')}</button>` : "";
-  if (it.t === "ox" && !answered) return head + `<div class="sbody ${fresh}" id="sbody">${body}</div><footer class="sfoot oxbtns">
+  // 一問一答の答える前は、カードの外に控えめな「前の問題へ」（カードの上はスワイプで答えるので置かない）
+  if (it.t === "ox" && !answered) return head + `<div class="sbody ${fresh}" id="sbody">${body}${s.i > 0 ? `<button class="btn small oxprev" data-act="prev">${svg('<path d="m14 6-6 6 6 6"/>')}前の問題へ</button>` : ""}</div><footer class="sfoot oxbtns">
       <button class="oxbtn x" data-act="ox" data-v="0" aria-label="×（まちがい）">${svg('<path d="M6 6l12 12M18 6 6 18"/>', "oxi")}</button>
       <button class="oxbtn o" data-act="ox" data-v="1" aria-label="○（正しい）">${svg('<circle cx="12" cy="12" r="7.5"/>', "oxi")}</button></footer>`;
   const ok = answered && s.mode !== "exam" ? itemOk(it, s.ans[it.id]) : null;
   const foot = `<footer class="sfoot ${fresh}">
     ${prev}
     ${ok != null ? `<span class="fverdict ${ok ? "ok" : "ng"}" role="status">${ok ? "○ 正解" : "× 不正解"}</span>` : ""}
-    <button class="btn primary next" data-act="next" ${canNext ? "" : "disabled"}>${answered || s.mode === "exam" ? nextLabel : "答えを選んでください"}</button></footer>`;
+    <button class="btn primary next" data-act="next" ${canNext ? "" : "disabled"}>${answered || s.mode === "exam" ? nextLabel : "答えを選んでください"}${blankN ? `<small class="btn-sub">未回答 ${blankN}問</small>` : ""}</button></footer>`;
   return head + `<div class="sbody ${fresh}" id="sbody">${body}</div>` + foot;
 }
 
@@ -1947,9 +1989,14 @@ function viewQ(s, it) {
     const no = i + 1, right = q.ans.length === 0 || q.ans.includes(no), mine = chosen === no;
     const cls = reveal ? (right ? "right" : mine ? "wrong" : "") : mine ? "picked" : "";
     const mark = reveal ? (right ? '<span class="mk ok">○ 正答</span>' : mine ? '<span class="mk ng">× 選んだ答え</span>' : "") : "";
-    const why = reveal && Array.isArray(x?.why) && typeof x.why[i] === "string" && x.why[i] ? `<span class="why">${esc(x.why[i])}</span>` : ""; // why が配列でない解説は出さない
-    return `<li><button class="choice ${cls} ${mine ? "mine" : ""}" data-act="choose" data-v="${no}" ${reveal ? "disabled" : ""} aria-pressed="${mine}">
-      <span class="cno num">${no}</span><span class="ctext">${c ? esc(c) : `図の ${no}`}${mark}${why}</span></button></li>`;
+    const w = reveal && Array.isArray(x?.why) && typeof x.why[i] === "string" && x.why[i] ? `<span class="why">${esc(x.why[i])}</span>` : "", k = `${q.id}:${no}`; // why が配列でない解説は出さない
+    // 正答と選んだ答えの解説は開いたまま。ほかはたたんで、タップで開く（開いた物は描き直しても閉じない）
+    const why = !w || right || mine ? w : `<details class="note-fold why-fold" data-why="${esc(k)}" ${S.whyOpen[k] ? "open" : ""}><summary>解説を見る</summary>${w}</details>`;
+    const t = reveal ? "div" : "span", inner = `<span class="cno num">${no}</span><${t} class="ctext">${c ? esc(c) : `図の ${no}`}${mark}${why}</${t}>`; // details は span の中にも入れられない
+    // 答えた後は押せないので div（button の中に details は入れられない）
+    return reveal ? `<li><div class="choice ${cls} ${mine ? "mine" : ""}">${inner}</div></li>`
+      : `<li><button class="choice ${cls} ${mine ? "mine" : ""}" data-act="choose" data-v="${no}" aria-pressed="${mine}">
+      ${inner}</button></li>`;
   }).join("");
   let fb = "";
   if (reveal) {
@@ -2003,7 +2050,6 @@ function viewResult(s) {
     if (a == null) continue;
     if (itemOk(it, a)) right++;
   }
-  const allRight = it => it.t === "q" && S.qById[it.id]?.ans.length === 0; // 全員正解の問題は答えなくても正解
   const wrongIds = s.items.filter(it => s.ans[it.id] != null && !itemOk(it, s.ans[it.id])).map(it => it.id);
   const blank = s.mode === "exam" ? s.items.filter(it => s.ans[it.id] == null && !allRight(it)).map(it => it.id) : [];
   let examBlock = "";
@@ -2076,7 +2122,7 @@ function answer(value) {
   if (s.ans[it.id] != null) return;
   const ok = itemOk(it, value);
   if (!edit(m => recordAnswer(m, it.id, ok, now(), S.prog.q[it.id]), s.g)) return; // 答案の世代と書く先の世代がちがえば受け付けない
-  s.ans[it.id] = value;
+  s.ans[it.id] = value; S.whyOpen = {};
   if (it.t === "g") { answeredAt = 0; saveSess(); next(); return; } // 用語カードはすぐ次へ
   if (it.t === "q") notePred();
   answeredAt = performance.now();
@@ -2221,14 +2267,15 @@ const A = {
     startSession(`一問一答 ${SUBJ[d.v].name}`, asItems(pick(S.prog, ids, ids, 20, now())));
   },
   refs: d => startSession(d.title || "過去問", asItems(d.v.split(",")), { nested: !!d.nested || S.stack.length > 0 }),
-  noteSubj: d => { S.noteSubj = d.v; S.noteCard = null; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  noteCard: d => { S.noteCard = d.v; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  openNote: d => { S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  noteBack: () => { if (S.noteCard) S.noteCard = null; else S.noteSubj = null; render(); enter(document.getElementById("main"), "pg-b"); },
+  noteSubj: d => { S.noteSubj = d.v; S.noteCard = null; S.listY = 0; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteCard: d => { if (!S.noteCard) S.listY = window.scrollY; S.noteCard = d.v; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  openNote: d => { S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0; document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteBack: () => { const toList = !!S.noteCard; if (toList) S.noteCard = null; else S.noteSubj = null; render(); if (toList) window.scrollTo(0, S.listY || 0); enter(document.getElementById("main"), "pg-b"); },
   peek: d => { S.peek = { subj: d.subj, id: d.v }; S.peekScroll = document.getElementById("solve").scrollTop; render(); scrollSolveTop(); enter(document.getElementById("solve"), "pg-f"); },
   peekBack: () => { S.peek = null; render(); document.getElementById("solve").scrollTop = S.peekScroll || 0; enter(document.getElementById("solve"), "pg-b"); },
   hide: d => { S.hide = d.v === "1"; S.shown = {}; saveUi(); render(); },
   cell: d => { S.shown[d.v] = !S.shown[d.v]; render(); },
+  noteRead: d => { edit(m => { const r = S.prog.read?.[d.v]; setNoteRead(m, d.v, r?.r !== 1, now(), r?.at); }); keepScroll(render); },
   secJump: d => document.getElementById(d.v)?.scrollIntoView({ behavior: "smooth", block: "start" }),
   revealAll: d => {
     const card = S.notes[d.subj].cards.find(c => c.id === d.v);
@@ -2259,9 +2306,11 @@ const A = {
     render();
   },
   again: () => { const s = cur(), old = examId(s); restartSession(s, now()); if (s === S.stack[0]) dropSess(old); saveSess(); render(); scrollSolveTop(); },
+  retryLoad: () => Load.retry(),
+  clearQ: () => { const q = document.getElementById("q"); S.query = ""; if (q) { q.value = ""; q.focus(); } updateSearch(); },
   retryWrong: d => startSession("まちがえた問題の解き直し", asItems(d.v.split(",")), { nested: S.stack.length > 1 }),
   look: d => { if (cleanLook(d.v) !== d.v) return; look = d.v; lsSet(LS.look, d.v === "auto" ? null : d.v); applyLook(); render(); },
-  font: d => { setSettings({ font: [0, 1, 2].includes(+d.v) ? +d.v : 1 }); applyFont(); render(); },
+  font: d => { setSettings({ font: [0, 1, 2, 3].includes(+d.v) ? +d.v : 1 }); applyFont(); render(); },
   goalMode: d => { const g = dailyGoal(S.prog, myIds(), now()), st = S.prog.settings; setSettings({ goalSet: d.v === "manual", goal: d.v === "manual" ? (st.goalSet ? st.goal : g.auto) : st.goal }); render(); },
   goal: d => { setSettings({ goal: Math.max(5, Math.min(200, (S.prog.settings.goal || 20) + +d.v)), goalSet: true }); render(); },
   part: d => {
@@ -2326,6 +2375,7 @@ function bindEvents() {
     if (!el || el.disabled) return;
     A[el.dataset.act]?.(el.dataset, el);
   }, true);
+  document.addEventListener("toggle", e => { const k = e.target.dataset?.why; if (k) S.whyOpen[k] = e.target.open; }, true); // toggle は泡立たないので捕まえる
   document.addEventListener("change", e => {
     if (e.target.dataset.change === "themeSubj") { S.themeSubj = e.target.value; render(); }
   });
@@ -2415,7 +2465,7 @@ const Load = {
   async past() {
     const d = BASE === "data/" ? await getJSON("data/past.json") : await getJSON(`${BASE}past.json`).then(x => x || getJSON("data/past.json"));
     const cp = d && cleanPast(d);
-    if (!cp) { S.msg = "過去問を読み込めませんでした。通信を確かめて、開き直してください"; return d === undefined ? false : true; }
+    if (!cp) { S.msg = d === undefined ? "過去問を読み込めませんでした。通信を確かめて、もう一度読み込んでください" : "過去問を読み込めませんでした。通信を確かめて、開き直してください"; return d === undefined ? false : true; }
     S.past = cp.past;
     cp.past.questions.forEach(q => (S.qById[q.id] = q));
     cp.past.cases.forEach(c => (S.caseById[c.id] = c));
