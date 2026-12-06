@@ -911,7 +911,7 @@ export async function getJSON(url, ms = 20000) {
 function loadExp(subj) {
   if (!(subj in S.exp)) {
     S.exp[subj] = undefined;
-    getJSON(`${BASE}exp/${subj}.json`).then(d => { if (d === undefined) Load.expFailed.add(subj); S.exp[subj] = d && typeof d === "object" ? d : {}; render(); }); // 返らなかった時は「準備中」にして、online の時にやり直す
+    getJSON(`${BASE}exp/${subj}.json`).then(d => { if (d === undefined) Load.expFailed.add(subj); S.exp[subj] = d && typeof d === "object" ? d : {}; render(); }); // 返らなかった時は「読み込めませんでした」と再試行ボタンを出し、online の時にもやり直す（404 は解説なし＝「準備中」）
   }
   return S.exp[subj];
 }
@@ -1319,7 +1319,7 @@ function viewPredict(pr) {
       ${zs.zero.length || zs.untouched.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${zs.zero.length ? `正答0の群: ${zs.zero.map(esc).join("、")}。` : ""}${zs.untouched.length ? `未着手の群: ${zs.untouched.map(esc).join("、")}。` : ""}1群でも0点だと、点が届いても不合格です。</span></p>` : ""}`
       : `<p class="need">あと <b class="num">${pr.need}</b> 問で予測が出ます</p><p class="fine center">過去問を${PRED_MIN}問答えると、科目群ごとの正答率と本番の出題数から点を出します。</p>`}
     <div class="parts3">${parts}</div>
-    <details class="note-fold"><summary>基準点の見方</summary><p class="fine">第39回の基準点は試験のあとに決まるので、これは目安です。パートの基準点は第38回の公式（A 32.23・B 20.43・C 11.33点）を使っています。パート合格は、総合で届かなかった時に、そのパートの基準点以上で、かつそのパートの科目群すべてで得点があれば認められます。</p></details>
+    <details class="note-fold" data-fold="predNote" ${S.predNoteOpen ? "open" : ""}><summary>基準点の見方</summary><p class="fine">第39回の基準点は試験のあとに決まるので、これは目安です。パートの基準点は第38回の公式（A 32.23・B 20.43・C 11.33点）を使っています。パート合格は、総合で届かなかった時に、そのパートの基準点以上で、かつそのパートの科目群すべてで得点があれば認められます。</p></details>
   </section>`;
 }
 
@@ -2007,7 +2007,7 @@ function viewQ(s, it) {
       ${exp === undefined ? `<p class="fine">解説を読み込み中…</p>` : x ? `<div class="exp">
         ${x.point ? `<p class="point"><span class="label">要点</span>${esc(x.point)}</p>` : ""}
         ${x.memo ? `<p class="memo"><span class="label">覚え方・関連</span>${esc(x.memo)}</p>` : ""}
-      </div>` : `<p class="fine">この問題の解説は準備中です。</p>`}
+      </div>` : Load.expFailed.has(q.subj) ? `<p class="fine">解説を読み込めませんでした。電波の良い所で、もう一度読み込んでください。</p><button class="btn" data-act="retryLoad">もう一度読み込む</button>` : `<p class="fine">この問題の解説は準備中です。</p>`}
       <p class="fine">解説はこのアプリ独自のもので、試験センターとは関係ありません。</p>
       ${viewAI(q)}${viewRelated(q)}${afterTools(s, q.id)}`;
   }
@@ -2368,14 +2368,14 @@ export function canResume(sess, loaded = S.loaded) {
 function keepScroll(fn) { const el = document.getElementById("solve"), y = el.scrollTop; fn(); el.scrollTop = y; }
 
 function bindEvents() {
-  let swallow = 0;
+  let swallow = -1e9; // 0 だと、開いてから 350ms のタップまで捨ててしまう
   document.addEventListener("click", e => {
     if (performance.now() - swallow < 350) { e.preventDefault(); e.stopPropagation(); return; } // スワイプの直後の押し間違いを捨てる
     const el = e.target.closest("[data-act]");
     if (!el || el.disabled) return;
     A[el.dataset.act]?.(el.dataset, el);
   }, true);
-  document.addEventListener("toggle", e => { const k = e.target.dataset?.why; if (k) S.whyOpen[k] = e.target.open; }, true); // toggle は泡立たないので捕まえる
+  document.addEventListener("toggle", e => { const d = e.target.dataset, k = d?.why; if (k) S.whyOpen[k] = e.target.open; else if (d?.fold === "predNote") S.predNoteOpen = e.target.open; }, true); // toggle は泡立たないので捕まえる。開いた欄は描き直しても閉じない
   document.addEventListener("change", e => {
     if (e.target.dataset.change === "themeSubj") { S.themeSubj = e.target.value; render(); }
   });
@@ -2465,7 +2465,7 @@ const Load = {
   async past() {
     const d = BASE === "data/" ? await getJSON("data/past.json") : await getJSON(`${BASE}past.json`).then(x => x || getJSON("data/past.json"));
     const cp = d && cleanPast(d);
-    if (!cp) { S.msg = d === undefined ? "過去問を読み込めませんでした。通信を確かめて、もう一度読み込んでください" : "過去問を読み込めませんでした。通信を確かめて、開き直してください"; return d === undefined ? false : true; }
+    if (!cp) { S.msg = "過去問を読み込めませんでした。通信を確かめて、もう一度読み込んでください"; return false; } // 404・中身が壊れた時も、再試行ボタンを出す
     S.past = cp.past;
     cp.past.questions.forEach(q => (S.qById[q.id] = q));
     cp.past.cases.forEach(c => (S.caseById[c.id] = c));
