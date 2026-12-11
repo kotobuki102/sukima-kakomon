@@ -415,6 +415,11 @@ export function sessPut(map, s, at) {
   return Object.fromEntries([...m.filter(([, x]) => keep(x)), ...m.filter(([, x]) => !keep(x)).slice(0, SESS_MAX)]);
 }
 export const sessDrop = (map, sid) => Object.fromEntries(Object.entries(map).filter(([k]) => k !== sid));
+// 「進む」で控えから答案に入り直してよいか。採点済みは保存から消してあるので戻す（結果の再表示）。
+// 未完了は、保存してある最新の分と位置・答えが同じ時だけ（別のタブが答えを足した・閉じた後の古い控えで上書きしない）
+const canon = o => JSON.stringify(Object.entries(o && typeof o === "object" ? o : {}).sort());
+export const sessCacheOk = (c, saved) => !!c.done || (!!saved && typeof saved === "object" && !saved.done && saved.i === c.i
+  && (saved.g ?? null) === (c.g ?? null) && ["ans", "rec", "flip"].every(k => canon(saved[k]) === canon(c[k])));
 export const sessLatest = (map, ok) => Object.values(map).map(cleanSess).filter(s => s && ok(s)).sort((a, b) => (b.at || 0) - (a.at || 0))[0] || null;
 // 初めての端末が新しい世代へ記録を引き継いだ時・消した世代を確定した時: 答案の世代も一緒に上げる
 export const sessRetag = (map, from, to) => Object.fromEntries(Object.entries(map).map(([k, s]) => [k, s?.g === from ? { ...s, g: to } : s]));
@@ -2350,6 +2355,8 @@ function onPop(e) {
   for (const sid of t.stackSids.slice(S.stack.length)) { // 進む: 控えにあり、今も解ける答案だけ戻す
     const s = sessCache.get(sid);
     if (!s || RO() || sessGenOk(s) !== true || !allPresent(s, it => !!byType(it.t)[it.id])) break;
+    // 保存に失敗していた時（S.sessOk が false）は控えだけが答えなので、照合せずに戻す
+    if (!S.stack.length && S.sessOk && !sessCacheOk(s, sessMap()[sid])) { sessCache.delete(sid); break; }
     leaveItem(); S.stack.push(s);
   }
   if (!hadPeek && t.peek && S.stack.length === t.stackSids.length) S.peekScroll = solve.scrollTop;
@@ -2587,6 +2594,7 @@ function bindEvents() {
   // 同じ端末の別のタブが記録を書いたら読み直す（消された時は下書きなども捨てる）
   // 別のタブが記録を書いたら読み直す（見るだけのタブは、操作しているタブの記録とほかの端末の写しを読む）
   window.addEventListener("storage", e => {
+    if (!e.key || e.key === LS.sess) sessCache.clear(); // 別のタブが途中答案を書いたら「進む」用の古い控えを捨てる（Web Locks の無い環境）
     if (S.uid && e.key === LS.srcs(S.uid) && RO()) { S.srcs = loadSrcs(S.uid); recompute(); softRender(); return; }
     if (e.key !== S.key) return;
     reloadLoc(); recompute();
