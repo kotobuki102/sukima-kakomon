@@ -415,6 +415,11 @@ export function sessPut(map, s, at) {
   return Object.fromEntries([...m.filter(([, x]) => keep(x)), ...m.filter(([, x]) => !keep(x)).slice(0, SESS_MAX)]);
 }
 export const sessDrop = (map, sid) => Object.fromEntries(Object.entries(map).filter(([k]) => k !== sid));
+// 「進む」で控えから答案に入り直してよいか。採点済みは保存から消してあるので戻す（結果の再表示）。
+// 未完了は、保存してある最新の分と位置・答えが同じ時だけ（別のタブが答えを足した・閉じた後の古い控えで上書きしない）
+const canon = o => JSON.stringify(Object.entries(o && typeof o === "object" ? o : {}).sort());
+export const sessCacheOk = (c, saved) => !!c.done || (!!saved && typeof saved === "object" && !saved.done && saved.i === c.i
+  && (saved.g ?? null) === (c.g ?? null) && ["ans", "rec", "flip"].every(k => canon(saved[k]) === canon(c[k])));
 export const sessLatest = (map, ok) => Object.values(map).map(cleanSess).filter(s => s && ok(s)).sort((a, b) => (b.at || 0) - (a.at || 0))[0] || null;
 // 初めての端末が新しい世代へ記録を引き継いだ時・消した世代を確定した時: 答案の世代も一緒に上げる
 export const sessRetag = (map, from, to) => Object.fromEntries(Object.entries(map).map(([k, s]) => [k, s?.g === from ? { ...s, g: to } : s]));
@@ -927,6 +932,8 @@ const RO_MSG = "このタブは見るだけです。上の「このタブで使�
 function handOff(save) {
   if (save) { commitDraft(); if (S.stack.length) saveSess(); } else { clearTimeout(memoTimer); S.draft = null; }
   S.stack = []; S.peek = null; S.confirmReset = false; S.ai?.ctl?.abort(); S.ai = null;
+  sessCache.clear(); // 別のタブが答えを足すので、手元の控えを「進む」で戻して古い答えで上書きしない
+  histNav("replace"); // 非同期の道は履歴を動かさず、今の段を書き直すだけ
   S.msg = "別のタブで使い始めたので、このタブは見るだけにしました";
 }
 
@@ -978,6 +985,8 @@ function dropAfterReset(msg) {
   S.ai?.ctl?.abort(); S.ai = null; S.peek = null;
   if (S.stack.length && S.stack[0].g !== g) S.stack = [];
   if (!RO()) lsSet(LS.sess, sessAfterReset(sessMap(), g, S.mode === "pending"));
+  sessCache.clear(); cacheStack(); // 残した束だけ控え直す
+  histNav("replace");
   S.msg = msg; render();
 }
 // 世代を上げて引き継いだ時（初めての端末・消した世代の確定）: 束・下書き・保存した答案の世代も上げる
@@ -1093,14 +1102,17 @@ const itemOk = (it, a) => it.t === "ox" ? a === S.oxById[it.id]?.a : it.t === "g
 
 function startSession(title, items, opts = {}) {
   if (RO()) { toast(RO_MSG); return; }
+  if (opts.nested && S.stack.length >= MAX_STACK) { toast("これ以上重ねて開けません。前の問題に戻ってください"); return; } // 履歴に残せる段数と合わせる
   items = items.filter(it => byType(it.t)[it.id]);
   if (!items.length) { toast("この条件の問題はありません"); return; }
   const sess = { title, items, i: 0, ans: {}, mode: opts.mode || "practice", start: now(), pass: opts.pass ?? null, done: false,
     limit: opts.limit || 0, need: opts.need ?? 11, line: opts.line ?? null, mini: !!opts.mini, partsOf: opts.partsOf || null, exam: opts.exam ?? null, basePass: opts.basePass ?? null };
   sess.sid = `${S.dev || "p"}-${sess.start}`; // 答案ID（端末ID＋時刻）。途中答案はこのIDごとに保存し、同じ模試を2回数えない
   if (S.mode !== "pending") sess.g = genStr(S.prog); // 記録を消した後は、この束を再開しない
+  const depth = S.stack.length + (S.peek ? 1 : 0); // 重なりの段が増える時だけ履歴を積む（覗き見から関連問題へ、結果からの解き直しは同じ段）
   if (opts.nested) S.stack.push(sess); else S.stack = [sess];
   S.ai?.ctl?.abort(); S.ai = null; S.peek = null;
+  histNav(S.stack.length > depth ? "push" : "replace");
   saveSess(); render(); scrollSolveTop();
 }
 const asItems = ids => ids.map(id => ({ t: id.startsWith("ox-") ? "ox" : id.startsWith("g-") ? "g" : "q", id }));
@@ -1168,6 +1180,8 @@ function enter(el, cls) {
 }
 function render() {
   renderLater = false;
+  // 無い表への直リンク: 科目の読み込みが済んでも見つからなければ一覧にする（＜ が1回空振りしないように）
+  if (S.tab === "notes" && S.noteCard && S.notesDone[S.noteSubj] && !S.notes[S.noteSubj]?.cards.some(c => c.id === S.noteCard)) { S.noteCard = null; histNav("replace"); }
   const main = document.getElementById("main");
   if (S.tab === "search" && document.getElementById("q")) updateSearch(); // 入力欄は作り直さない（変換中の文字を守る）
   else main.innerHTML = roBanner() + ({ home: viewHome, solve: viewSolveTab, notes: viewNotes, stats: viewStats, search: viewSearch })[S.tab]();
@@ -2216,10 +2230,165 @@ function miniSession() {
   startSession(`ミニ模試 ${qsN}問`, asItems(ordered), { mode: "exam", limit: MINI.min * 60e3, pass: null, line, need: Object.keys(alloc).length, mini: true, partsOf: myParts().join(""), exam: S.latest?.exam ?? 38, basePass: S.latest?.pass ?? null });
 }
 
+// ===================== ブラウザー・OS の「戻る」（F6） =====================
+// 履歴の1段 = 画面1つ。URL は pathname+search を変えず、ハッシュだけ合わせる（#fixture の時はずっと #fixture）。
+// 起動の時は replaceState だけ（ホームで戻る＝普通にアプリを出る）。popstate の中では pushState しない。
+const hasOwn = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k); // SUBJ["constructor"] を科目と見ない
+const okView = v => SOLVE_VIEWS.some(x => x[0] === v);
+export function parseHash(hash, solveView = "past") {
+  const st = { tab: "home", solveView: okView(solveView) ? solveView : "past", noteSubj: null, noteCard: null };
+  let p;
+  try { p = decodeURIComponent(String(hash || "").replace(/^#/, "")).split("/"); } catch { return st; } // 壊れた % はホーム
+  const [t, a, b] = p;
+  if (t === "solve" && p.length <= 2 && (!a || okView(a))) return { ...st, tab: "solve", solveView: a || "past" };
+  if ((t === "stats" || t === "search") && p.length === 1) return { ...st, tab: t };
+  if (t === "notes" && p.length <= 3) {
+    if (!a || !hasOwn(SUBJ, a)) return { ...st, tab: "notes" }; // 知らない科目はまとめ表のトップ
+    return { ...st, tab: "notes", noteSubj: a, noteCard: b && idOkPublic(b) ? b : null };
+  }
+  return st;
+}
+export function formatHash(st, fixture = false) {
+  if (fixture) return "#fixture";
+  if (st.tab === "solve") return st.solveView === "past" ? "#solve" : `#solve/${st.solveView}`;
+  if (st.tab === "notes") return "#" + ["notes", st.noteSubj, st.noteSubj && st.noteCard].filter(Boolean).map(encodeURIComponent).join("/");
+  return st.tab === "home" ? "" : `#${st.tab}`;
+}
+// 画面が同じかの鍵（解くタブの中の切りかえ solveView は含めない）
+export const routeKey = st => [st.tab, st.tab === "notes" ? st.noteSubj || "" : "", st.tab === "notes" && st.noteSubj ? st.noteCard || "" : "",
+  (st.stackSids || []).join(">"), st.peek ? `${st.peek.subj}:${st.peek.id}` : ""].join("|");
+// history.state の形を確かめて、決まった順の形にそろえる（壊れていれば null）
+export const MAX_STACK = 20; // 重ねて開ける答案の段数（履歴にも同じ数まで残す）
+export function cleanNavState(raw) {
+  if (!raw || typeof raw !== "object" || raw.v !== 1) return null;
+  const nat = x => Number.isInteger(x) && x >= 0 ? x : null;
+  const tab = TABS.some(x => x[0] === raw.tab) ? raw.tab : "home", idx = nat(raw.idx) ?? 0;
+  const noteSubj = tab === "notes" && hasOwn(SUBJ, raw.noteSubj) ? raw.noteSubj : null;
+  const stackSids = Array.isArray(raw.stackSids) && raw.stackSids.length <= MAX_STACK && raw.stackSids.every(idOkPublic) ? raw.stackSids.slice() : [];
+  const pk = raw.peek, root = nat(raw.notesRootIdx);
+  return { v: 1, idx, prevKey: typeof raw.prevKey === "string" ? raw.prevKey : null, notesRootIdx: tab === "notes" && root != null && root < idx ? root : null,
+    tab, solveView: okView(raw.solveView) ? raw.solveView : "past", noteSubj, noteCard: noteSubj && idOkPublic(raw.noteCard) ? raw.noteCard : null,
+    stackSids, peek: stackSids.length && pk && hasOwn(SUBJ, pk.subj) && idOkPublic(pk.id) ? { subj: pk.subj, id: pk.id } : null,
+    winY: Number.isFinite(raw.winY) && raw.winY > 0 ? Math.round(raw.winY) : 0 };
+}
+// 次の画面への履歴の動かし方。kind: push（奥へ）/ replace（同じ段のまま）/ back（アプリ内の＜・×）/ tab（下のタブ）
+// 返す物: { op: "push" | "replace", entry } または { op: "go", n }（n < 0。アプリが起こす戻る）
+export function planNav(cur, next, kind) {
+  const same = routeKey(cur) === routeKey(next);
+  const replace = () => ({ op: "replace", entry: cleanNavState({ ...next, v: 1, idx: cur.idx, prevKey: cur.prevKey, notesRootIdx: cur.notesRootIdx, winY: cur.winY }) });
+  if (same || kind === "replace") return replace();
+  if (kind === "back") return cur.idx > 0 && cur.prevKey === routeKey(next) ? { op: "go", n: -1 } : replace();
+  if (kind === "tab" && cur.tab === "notes" && next.tab === "notes") return cur.notesRootIdx != null ? { op: "go", n: cur.notesRootIdx - cur.idx } : replace(); // まとめ表の奥からまとめ表タブ
+  const top = cur.tab === "notes" && !cur.noteSubj && !(cur.stackSids || []).length;
+  const root = next.tab === "notes" && cur.tab === "notes" ? cur.notesRootIdx ?? (top ? cur.idx : null) : null; // 他の画面から表を開いた時は null
+  return { op: "push", entry: cleanNavState({ ...next, v: 1, idx: cur.idx + 1, prevKey: routeKey(cur), notesRootIdx: root, winY: 0 }) };
+}
+// 答案の束を target に合わせる時に、上から閉じる答案ID（同じ所までは閉じない）
+export function navClose(have, want) {
+  let k = 0;
+  while (k < have.length && k < want.length && have[k] === want[k]) k++;
+  return have.slice(k).reverse();
+}
+// 使う人の「戻る」で、見える画面が何も変わらなかった（中身の無くなった履歴だった）時だけ、もう1段戻る。段は減る一方なのでループしない
+export const skipBack = (fromIdx, toIdx, before, after, pending) => !pending && toIdx < fromIdx && before === after;
+
+let navCur = null, navPending = 0, navDeferred = null, navTimer = 0, navOff = false;
+const sessCache = new Map(); // 「戻る→進む」で答案に入り直す時の控え（メモリだけ。戻す時に毎回、世代と見るだけかを確かめる）
+const cacheStack = () => {
+  for (const s of S.stack) { sessCache.delete(examId(s)); sessCache.set(examId(s), s); }
+  while (sessCache.size > 16) sessCache.delete(sessCache.keys().next().value);
+};
+const navOf = () => ({ v: 1, tab: S.tab, solveView: S.solveView, noteSubj: S.tab === "notes" ? S.noteSubj : null, noteCard: S.tab === "notes" && S.noteSubj ? S.noteCard : null,
+  stackSids: S.stack.map(examId), peek: S.stack.length && S.peek ? { subj: S.peek.subj, id: S.peek.id } : null });
+// 履歴に書く。埋め込み先（sandbox）や Safari の回数制限で例外が出たら URL なしで試し、それもだめなら履歴を使わない（戻る＝アプリを出る、今までの動き）
+function navWrite(m, st) {
+  if (navOff) return;
+  cacheStack();
+  try { history[m](st, "", location.pathname + location.search + formatHash(st, BASE === "fixture/")); }
+  catch { try { history[m](st, ""); } catch { navOff = true; return; } }
+  navCur = st;
+}
+// S を変えた後、描く前に呼ぶ（奥へ進む時に、今の画面のスクロール位置を残すため）
+function histNav(kind) {
+  if (!navCur || navOff) return;
+  if (navPending) { navDeferred = navDeferred === "push" && kind === "replace" ? "push" : kind; return; } // 戻るの途中に押された分は、戻り終わってから
+  const p = planNav(navCur, navOf(), kind);
+  if (p.op === "replace") { if (JSON.stringify(p.entry) !== JSON.stringify(navCur)) navWrite("replaceState", p.entry); return; }
+  if (p.op === "push") { navWrite("replaceState", { ...navCur, winY: Math.round(window.scrollY) }); navWrite("pushState", p.entry); return; }
+  navPending++; navCur = { ...navCur, idx: navCur.idx + p.n };
+  clearTimeout(navTimer); navTimer = setTimeout(navSettle, 2000); // popstate が来ない時の逃げ道
+  try { history.go(p.n); } catch { navPending = 0; navOff = true; }
+}
+function navSettle() {
+  clearTimeout(navTimer); navPending = 0;
+  const k = navDeferred; navDeferred = null;
+  if (k) histNav(k);
+}
+// 答案を1つ閉じる（やめる・戻る共通）。途中でやめた束は「続きから」に残し、閉じた答案だけ消す
+function closeTop() {
+  leaveItem();
+  const s = S.stack.pop();
+  if (S.stack.length) saveSess();
+  else { if (s.done) dropSess(examId(s)); else saveSess(s); Sync.flush(); }
+}
+function onPop(e) {
+  if (navOff) return;
+  const st = cleanNavState(e.state);
+  if (navPending) { // アプリの＜・×が起こした戻る: 画面はもう合わせてある。履歴の記録だけ今の画面に合わせる
+    navPending--;
+    if (navPending) return;
+    navCur = st || cleanNavState({ ...navOf(), idx: 0 });
+    // 戻る途中に押された操作があれば、それが着いた段から積む（先に今の画面で書きつぶさない）
+    const fixed = cleanNavState({ ...navCur, ...navOf() });
+    if (!navDeferred && JSON.stringify(fixed) !== JSON.stringify(navCur)) navWrite("replaceState", fixed);
+    navSettle(); return;
+  }
+  const fromIdx = navCur.idx, before = routeKey(navOf());
+  // state の無い履歴（手で書いたハッシュなど）は、ハッシュの画面へ1段進んだ物として扱う
+  const t = st || cleanNavState({ ...parseHash(location.hash, S.solveView), v: 1, idx: fromIdx + 1, prevKey: routeKey(navCur), stackSids: [] });
+  navCur = t;
+  const main = document.getElementById("main"), solve = document.getElementById("solve");
+  const mainWas = [S.tab, S.noteSubj, S.noteCard].join("|"), hadPeek = !!S.peek, tabWas = S.tab;
+  const shut = navClose(S.stack.map(examId), t.stackSids).length; // 何段も一度に戻っても、上から1つずつ保存して閉じる
+  for (let n = shut; n > 0; n--) closeTop();
+  if (shut) S.peek = null;
+  for (const sid of t.stackSids.slice(S.stack.length)) { // 進む: 控えにあり、今も解ける答案だけ戻す
+    const s = sessCache.get(sid);
+    if (!s || RO() || sessGenOk(s) !== true || !allPresent(s, it => !!byType(it.t)[it.id])) break;
+    // 保存に失敗していた時（S.sessOk が false）は控えだけが答えなので、照合せずに戻す
+    if (!S.stack.length && S.sessOk && !sessCacheOk(s, sessMap()[sid])) { sessCache.delete(sid); break; }
+    leaveItem(); S.stack.push(s);
+  }
+  if (!hadPeek && t.peek && S.stack.length === t.stackSids.length) S.peekScroll = solve.scrollTop;
+  S.peek = S.stack.length === t.stackSids.length && t.peek ? { ...t.peek } : null;
+  S.tab = t.tab; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  if (t.tab === "solve") S.solveView = t.solveView; // ほかのタブの段に残る古い値で、解くタブの選び（保存済み）を戻さない
+  if (S.tab !== tabWas) main.innerHTML = ""; // 検索の入力欄も作り直す（フォーカスはしない＝キーボードを出さない）
+  render();
+  if (!S.stack.length) window.scrollTo(0, t.winY || 0);
+  else if (hadPeek && !S.peek) solve.scrollTop = S.peekScroll || 0;
+  else if (!hadPeek && S.peek) scrollSolveTop();
+  if ([S.tab, S.noteSubj, S.noteCard].join("|") !== mainWas) enter(main, t.idx < fromIdx ? "pg-b" : "pg-f");
+  const fixed = cleanNavState({ ...t, ...navOf() }); // 戻せなかった答案は履歴からも外す
+  if (!st || JSON.stringify(fixed) !== JSON.stringify(navCur)) navWrite("replaceState", fixed);
+  if (skipBack(fromIdx, t.idx, before, routeKey(navOf()), false)) { try { history.back(); } catch {} }
+}
+function initNav() {
+  if (typeof history === "undefined") return;
+  try { if ("scrollRestoration" in history) history.scrollRestoration = "manual"; } catch {}
+  const st = cleanNavState(history.state);
+  // 再読み込み: その段の画面に戻す（答案は戻さない。途中の答えは「続きから」に出る）。直リンク・初めて: ハッシュの画面を 0 段目に
+  const t = st || cleanNavState({ ...parseHash(location.hash, S.solveView), v: 1, idx: 0 });
+  S.tab = t.tab; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  if (t.tab === "solve") S.solveView = t.solveView; // ほかのタブの段に残る古い値で、解くタブの選び（保存済み）を戻さない
+  navWrite("replaceState", cleanNavState({ ...t, ...navOf() })); // 最初の1回は必ず書く（知らないハッシュを正規化する）
+  if (navCur) window.addEventListener("popstate", onPop);
+}
+
 const A = {
-  tab: d => { const same = S.tab === d.v; S.tab = d.v; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
-  solveView: d => { S.solveView = d.v; saveUi(); render(); },
-  goWrong: () => { S.tab = "solve"; S.solveView = "wrong"; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  tab: d => { const same = S.tab === d.v; S.tab = d.v; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } histNav("tab"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
+  solveView: d => { S.solveView = d.v; saveUi(); histNav("replace"); render(); },
+  goWrong: () => { S.tab = "solve"; S.solveView = "wrong"; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
   quick: d => quick(+d.v),
   quota: () => { const g = dailyGoal(S.prog, myIds(), now()), today = S.prog.days[dayKey(now())] || 0; quick(today >= g.goal ? 10 : Math.min(20, g.goal - today)); },
   review: () => {
@@ -2237,7 +2406,7 @@ const A = {
     if (!s) return;
     // 読めない問題が1つでもあれば始めない（束を縮めずに残し、開き直した時にまた試す）
     if (!allPresent(s, it => !!byType(it.t)[it.id])) { toast("この束の問題の一部を読み込めませんでした。通信を確かめて、開き直してください"); return; }
-    S.stack = [s]; render(); scrollSolveTop();
+    S.stack = [s]; histNav("push"); render(); scrollSolveTop();
   },
   dailyOpen: () => { S.dailyOpen = true; render(); },
   pastView: d => { S.pastView = d.v; saveUi(); render(); },
@@ -2267,12 +2436,12 @@ const A = {
     startSession(`一問一答 ${SUBJ[d.v].name}`, asItems(pick(S.prog, ids, ids, 20, now())));
   },
   refs: d => startSession(d.title || "過去問", asItems(d.v.split(",")), { nested: !!d.nested || S.stack.length > 0 }),
-  noteSubj: d => { S.noteSubj = d.v; S.noteCard = null; S.listY = 0; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  noteCard: d => { if (!S.noteCard) S.listY = window.scrollY; S.noteCard = d.v; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  openNote: d => { S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0; document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  noteBack: () => { const toList = !!S.noteCard; if (toList) S.noteCard = null; else S.noteSubj = null; render(); if (toList) window.scrollTo(0, S.listY || 0); enter(document.getElementById("main"), "pg-b"); },
-  peek: d => { S.peek = { subj: d.subj, id: d.v }; S.peekScroll = document.getElementById("solve").scrollTop; render(); scrollSolveTop(); enter(document.getElementById("solve"), "pg-f"); },
-  peekBack: () => { S.peek = null; render(); document.getElementById("solve").scrollTop = S.peekScroll || 0; enter(document.getElementById("solve"), "pg-b"); },
+  noteSubj: d => { S.noteSubj = d.v; S.noteCard = null; S.listY = 0; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteCard: d => { const fromList = !S.noteCard; if (fromList) S.listY = window.scrollY; S.noteCard = d.v; histNav(fromList ? "push" : "replace"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  openNote: d => { S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0; histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteBack: () => { const toList = !!S.noteCard; if (toList) S.noteCard = null; else S.noteSubj = null; histNav("back"); render(); if (toList) window.scrollTo(0, S.listY || 0); enter(document.getElementById("main"), "pg-b"); },
+  peek: d => { S.peek = { subj: d.subj, id: d.v }; S.peekScroll = document.getElementById("solve").scrollTop; histNav("push"); render(); scrollSolveTop(); enter(document.getElementById("solve"), "pg-f"); },
+  peekBack: () => { S.peek = null; histNav("back"); render(); document.getElementById("solve").scrollTop = S.peekScroll || 0; enter(document.getElementById("solve"), "pg-b"); },
   hide: d => { S.hide = d.v === "1"; S.shown = {}; saveUi(); render(); },
   cell: d => { S.shown[d.v] = !S.shown[d.v]; render(); },
   noteRead: d => { edit(m => { const r = S.prog.read?.[d.v]; setNoteRead(m, d.v, r?.r !== 1, now(), r?.at); }); keepScroll(render); },
@@ -2298,14 +2467,8 @@ const A = {
     startSession(`用語カード${d.v ? ` ${SUBJ[d.v].name}` : ""}`, asItems(pick(S.prog, ids, ids, +(d.n || 10), now())));
   },
   aiStop: () => S.ai?.ctl?.abort(),
-  close: () => {
-    leaveItem();
-    const s = S.stack.pop();
-    if (S.stack.length) saveSess();
-    else { if (s.done) dropSess(examId(s)); else saveSess(s); Sync.flush(); } // 途中でやめた束は「続きから」に残す。閉じた答案だけを消す
-    render();
-  },
-  again: () => { const s = cur(), old = examId(s); restartSession(s, now()); if (s === S.stack[0]) dropSess(old); saveSess(); render(); scrollSolveTop(); },
+  close: () => { closeTop(); histNav("back"); render(); },
+  again: () => { const s = cur(), old = examId(s); restartSession(s, now()); if (s === S.stack[0]) dropSess(old); saveSess(); histNav("replace"); render(); scrollSolveTop(); },
   retryLoad: () => Load.retry(),
   clearQ: () => { const q = document.getElementById("q"); S.query = ""; if (q) { q.value = ""; q.focus(); } updateSearch(); },
   retryWrong: d => startSession("まちがえた問題の解き直し", asItems(d.v.split(",")), { nested: S.stack.length > 1 }),
@@ -2431,6 +2594,7 @@ function bindEvents() {
   // 同じ端末の別のタブが記録を書いたら読み直す（消された時は下書きなども捨てる）
   // 別のタブが記録を書いたら読み直す（見るだけのタブは、操作しているタブの記録とほかの端末の写しを読む）
   window.addEventListener("storage", e => {
+    if (!e.key || e.key === LS.sess) sessCache.clear(); // 別のタブが途中答案を書いたら「進む」用の古い控えを捨てる（Web Locks の無い環境）
     if (S.uid && e.key === LS.srcs(S.uid) && RO()) { S.srcs = loadSrcs(S.uid); recompute(); softRender(); return; }
     if (e.key !== S.key) return;
     reloadLoc(); recompute();
@@ -2523,6 +2687,7 @@ const Load = {
 
 async function boot() {
   Object.assign(S, cleanUi(lsGet(LS.ui)));
+  initNav();
   // 操作できるのは1つのタブだけ。見るだけになった・操作できるようになった時に描き直す（検索の入力欄も作り直す）
   Active = createActive({ locks: navigator.locks, bc: typeof BroadcastChannel === "function" ? new BroadcastChannel("kaigo-active") : null, onLose: handOff,
     onChange: was => { if (Active.state === "active" && was === "readonly") Sync.activate(); document.getElementById("main").innerHTML = ""; render(); } });
