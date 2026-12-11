@@ -927,6 +927,7 @@ const RO_MSG = "このタブは見るだけです。上の「このタブで使�
 function handOff(save) {
   if (save) { commitDraft(); if (S.stack.length) saveSess(); } else { clearTimeout(memoTimer); S.draft = null; }
   S.stack = []; S.peek = null; S.confirmReset = false; S.ai?.ctl?.abort(); S.ai = null;
+  sessCache.clear(); // 別のタブが答えを足すので、手元の控えを「進む」で戻して古い答えで上書きしない
   histNav("replace"); // 非同期の道は履歴を動かさず、今の段を書き直すだけ
   S.msg = "別のタブで使い始めたので、このタブは見るだけにしました";
 }
@@ -979,6 +980,7 @@ function dropAfterReset(msg) {
   S.ai?.ctl?.abort(); S.ai = null; S.peek = null;
   if (S.stack.length && S.stack[0].g !== g) S.stack = [];
   if (!RO()) lsSet(LS.sess, sessAfterReset(sessMap(), g, S.mode === "pending"));
+  sessCache.clear(); cacheStack(); // 残した束だけ控え直す
   histNav("replace");
   S.msg = msg; render();
 }
@@ -1095,6 +1097,7 @@ const itemOk = (it, a) => it.t === "ox" ? a === S.oxById[it.id]?.a : it.t === "g
 
 function startSession(title, items, opts = {}) {
   if (RO()) { toast(RO_MSG); return; }
+  if (opts.nested && S.stack.length >= MAX_STACK) { toast("これ以上重ねて開けません。前の問題に戻ってください"); return; } // 履歴に残せる段数と合わせる
   items = items.filter(it => byType(it.t)[it.id]);
   if (!items.length) { toast("この条件の問題はありません"); return; }
   const sess = { title, items, i: 0, ans: {}, mode: opts.mode || "practice", start: now(), pass: opts.pass ?? null, done: false,
@@ -2250,12 +2253,13 @@ export function formatHash(st, fixture = false) {
 export const routeKey = st => [st.tab, st.tab === "notes" ? st.noteSubj || "" : "", st.tab === "notes" && st.noteSubj ? st.noteCard || "" : "",
   (st.stackSids || []).join(">"), st.peek ? `${st.peek.subj}:${st.peek.id}` : ""].join("|");
 // history.state の形を確かめて、決まった順の形にそろえる（壊れていれば null）
+export const MAX_STACK = 20; // 重ねて開ける答案の段数（履歴にも同じ数まで残す）
 export function cleanNavState(raw) {
   if (!raw || typeof raw !== "object" || raw.v !== 1) return null;
   const nat = x => Number.isInteger(x) && x >= 0 ? x : null;
   const tab = TABS.some(x => x[0] === raw.tab) ? raw.tab : "home", idx = nat(raw.idx) ?? 0;
   const noteSubj = tab === "notes" && hasOwn(SUBJ, raw.noteSubj) ? raw.noteSubj : null;
-  const stackSids = Array.isArray(raw.stackSids) && raw.stackSids.length <= 20 && raw.stackSids.every(idOkPublic) ? raw.stackSids.slice() : [];
+  const stackSids = Array.isArray(raw.stackSids) && raw.stackSids.length <= MAX_STACK && raw.stackSids.every(idOkPublic) ? raw.stackSids.slice() : [];
   const pk = raw.peek, root = nat(raw.notesRootIdx);
   return { v: 1, idx, prevKey: typeof raw.prevKey === "string" ? raw.prevKey : null, notesRootIdx: tab === "notes" && root != null && root < idx ? root : null,
     tab, solveView: okView(raw.solveView) ? raw.solveView : "past", noteSubj, noteCard: noteSubj && idOkPublic(raw.noteCard) ? raw.noteCard : null,
@@ -2285,13 +2289,16 @@ export const skipBack = (fromIdx, toIdx, before, after, pending) => !pending && 
 
 let navCur = null, navPending = 0, navDeferred = null, navTimer = 0, navOff = false;
 const sessCache = new Map(); // 「戻る→進む」で答案に入り直す時の控え（メモリだけ。戻す時に毎回、世代と見るだけかを確かめる）
+const cacheStack = () => {
+  for (const s of S.stack) { sessCache.delete(examId(s)); sessCache.set(examId(s), s); }
+  while (sessCache.size > 16) sessCache.delete(sessCache.keys().next().value);
+};
 const navOf = () => ({ v: 1, tab: S.tab, solveView: S.solveView, noteSubj: S.tab === "notes" ? S.noteSubj : null, noteCard: S.tab === "notes" && S.noteSubj ? S.noteCard : null,
   stackSids: S.stack.map(examId), peek: S.stack.length && S.peek ? { subj: S.peek.subj, id: S.peek.id } : null });
 // 履歴に書く。埋め込み先（sandbox）や Safari の回数制限で例外が出たら URL なしで試し、それもだめなら履歴を使わない（戻る＝アプリを出る、今までの動き）
 function navWrite(m, st) {
   if (navOff) return;
-  for (const s of S.stack) { sessCache.delete(examId(s)); sessCache.set(examId(s), s); }
-  while (sessCache.size > 16) sessCache.delete(sessCache.keys().next().value);
+  cacheStack();
   try { history[m](st, "", location.pathname + location.search + formatHash(st, BASE === "fixture/")); }
   catch { try { history[m](st, ""); } catch { navOff = true; return; } }
   navCur = st;
@@ -2347,7 +2354,8 @@ function onPop(e) {
   }
   if (!hadPeek && t.peek && S.stack.length === t.stackSids.length) S.peekScroll = solve.scrollTop;
   S.peek = S.stack.length === t.stackSids.length && t.peek ? { ...t.peek } : null;
-  S.tab = t.tab; S.solveView = t.solveView; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  S.tab = t.tab; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  if (t.tab === "solve") S.solveView = t.solveView; // ほかのタブの段に残る古い値で、解くタブの選び（保存済み）を戻さない
   if (S.tab !== tabWas) main.innerHTML = ""; // 検索の入力欄も作り直す（フォーカスはしない＝キーボードを出さない）
   render();
   if (!S.stack.length) window.scrollTo(0, t.winY || 0);
@@ -2364,7 +2372,8 @@ function initNav() {
   const st = cleanNavState(history.state);
   // 再読み込み: その段の画面に戻す（答案は戻さない。途中の答えは「続きから」に出る）。直リンク・初めて: ハッシュの画面を 0 段目に
   const t = st || cleanNavState({ ...parseHash(location.hash, S.solveView), v: 1, idx: 0 });
-  S.tab = t.tab; S.solveView = t.solveView; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  S.tab = t.tab; S.noteSubj = t.noteSubj; S.noteCard = t.noteCard;
+  if (t.tab === "solve") S.solveView = t.solveView; // ほかのタブの段に残る古い値で、解くタブの選び（保存済み）を戻さない
   navWrite("replaceState", cleanNavState({ ...t, ...navOf() })); // 最初の1回は必ず書く（知らないハッシュを正規化する）
   if (navCur) window.addEventListener("popstate", onPop);
 }
