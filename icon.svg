@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="すきま過去問">
+<rect width="100" height="100" rx="18" fill="#DE6E08"/>
+<path d="M16 20h32v52H16zM52 20h32v52H52z" fill="#fff"/>
+<path d="M22 24h22v42H22zM56 24h22v42H56z" fill="#DE6E08"/>
+<path d="M33 45l13 13 24-26" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

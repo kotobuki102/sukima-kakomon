@@ -3,6 +3,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>介護福祉士 すきま過去問</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<link rel="icon" href="./favicon.ico" sizes="32x32">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="manifest" href="./manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap">
@@ -55,7 +59,7 @@ try { const v = JSON.parse(localStorage.getItem("kaigo-look-v1")); if (v === "li
 @media (max-width: 367px) { :root[data-font="3"] .seg button { font-size: .8rem; } }
 :root[data-font="3"] th { white-space: normal; }
 :root[data-font="3"] .tab { font-size: clamp(12px, 4.2vw, .72rem); white-space: nowrap; }
-:root[data-font="3"] .illlab { font-size: 12.5px; } /* 絵は字の設定で大きくならないので、絵の上のラベルは「中」の大きさのまま（重ならないように） */
+:root[data-font="2"] .illlab, :root[data-font="3"] .illlab { font-size: 12.5px; } /* 絵は字の設定で大きくならないので、絵の上のラベルは「中」の大きさのまま（重ならないように） */
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -698,6 +702,95 @@ body.solving #toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
   .btn:active, .chip:active, .row:active, .tile:active, .qbtn:active, .review:active, .resume:active, .sigt:active, .choice:active, .oxbtn:active,
   .seg button:active, .stepper button:active, .flags button:active, td.mask button:active, .gcard:active, .iconbtn:active, .tab:active { transform: none !important; } }
+
+/* ---------- V2: いまの勉強スタイル ---------- */
+.style-hub { display: grid; gap: 12px; }
+.style-hub .label { margin: 0; }
+.hub-seg { display: grid; grid-template-columns: repeat(3, 1fr); }
+.hub-seg button { min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.25; }
+.hub-seg button small { font-size: max(11px, .72rem); opacity: .85; }
+.style-hub .fine { margin: 0; }
+.style-hub .btn { min-height: 52px; }
+.hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.hub-grid .tile { min-height: 72px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; text-align: left; min-width: 0; }
+.hub-grid .tile b { overflow-wrap: anywhere; }
+.hub-grid .tile small { color: var(--text-2); font-size: max(12px, .78rem); overflow-wrap: anywhere; }
+@media (max-width: 367px) { .hub-grid { grid-template-columns: 1fr; } }
+@media (min-width: 960px) { #main { max-width: 1040px; } }
+
+/* V2 Phase 2B: 消去線・問題番号ナビ・2ペイン・控え */
+.choice-row{display:flex;gap:6px;align-items:stretch}.choice-row>.choice{flex:1;min-width:0}
+.elim-btn{min-width:52px;min-height:44px;border:1px solid var(--line,#ccc);border-radius:10px;background:transparent;color:inherit;font-size:.8rem}
+.choice-row.elim .ctext{text-decoration:line-through;opacity:.45}.choice-row.elim .elim-btn{background:var(--soft,#eee)}
+.unsure-pre{margin-top:8px}.unsure-pre.on{outline:2px solid #c98a00}
+.navbtn{margin:4px 0 6px}
+.qgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:6px;margin:8px 0}
+.qcell{min-height:44px;border-radius:8px;border:1px solid var(--line,#ccc);background:transparent;color:inherit;font-variant-numeric:tabular-nums}
+.qcell.done{background:var(--soft,#eef)}.qcell.cur{outline:3px solid var(--accent,#2a6)}.qcell.flag{box-shadow:inset 0 -3px 0 #e0a800}.qcell.wrong{border-color:#c33}
+.qjump{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.qjump .input{width:6em;min-height:44px}
+.sheet-back{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:60}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-height:75vh;overflow:auto;background:var(--bg,#fff);z-index:61;padding:12px 14px calc(14px + env(safe-area-inset-bottom));border-radius:16px 16px 0 0}
+.qright-empty{display:none}
+.bkbox .btnrow{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+summary{-webkit-tap-highlight-color:rgba(0,0,0,.08)}
+@media (min-width:960px){
+  .qpane{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+  .qleft,.qright{max-height:calc(100vh - 190px);overflow:auto;overscroll-behavior:contain;padding-right:4px}
+  .qright-empty{display:block}
+}
+@media (max-width:340px){.elim-btn{min-width:44px;font-size:.72rem}.seg button{font-size:.8rem}}
+@media (orientation:landscape) and (max-height:500px){.sheet{max-height:90vh}}
+
+/* ---- Phase 2C ---- */
+summary { -webkit-tap-highlight-color: transparent; }
+.navbtn { display: block; width: auto; max-width: max-content; margin: 6px 12px 0 auto; min-height: 36px; padding: 4px 14px; font-size: .85rem; }
+.cf-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.cf-box { background: var(--surface); border: 1px solid var(--line, #E5E5EA); border-radius: 14px; padding: 10px 12px; min-width: 0; }
+.cf-box .chips { flex-wrap: wrap; overflow: visible; }
+.cf-box .chip { min-height: 40px; }
+.cf-wide { grid-column: span 3; }
+@media (max-width: 760px) { .cf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cf-wide { grid-column: span 2; } }
+@media (max-width: 420px) { .cf-grid { grid-template-columns: minmax(0, 1fr); } .cf-wide { grid-column: auto; } }
+:root[data-font="3"] .cf-grid { grid-template-columns: minmax(0, 1fr); }
+:root[data-font="3"] .cf-wide { grid-column: auto; }
+.cf-run { display: grid; gap: 8px; }
+.cf-save, .mn-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0 10px; }
+.cf-save input, .mn-tools input, .mn-tools select { flex: 1 1 160px; min-width: 0; }
+.cf-preset { display: flex; align-items: center; gap: 8px; }
+.linkish { background: none; border: 0; text-align: left; padding: 0; cursor: pointer; font: inherit; color: inherit; flex: 1; min-width: 0; min-height: 44px; }
+.mn-t { white-space: normal; word-break: break-all; font-weight: 600; }
+.note-hub { display: grid; gap: 8px; margin-bottom: 12px; }
+.readnext { margin-top: 10px; width: 100%; }
+.ehist .row-side { gap: 8px; }
+.ehv { font-size: .8rem; font-weight: 700; }
+@media (max-width: 340px) { .chip { padding-left: 10px; padding-right: 10px; } .row-side .num { font-size: .95rem; } }
+@media (orientation: landscape) and (max-height: 480px) { .sbar { padding-top: 4px; padding-bottom: 4px; } .navbtn { margin-top: 2px; } }
+/* 解く画面だけを折り返す。設定・ホームの切替はそのまま */
+.solve-seg { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border-radius:18px; gap:4px; }
+.solve-seg button { min-width:0; min-height:44px; white-space:normal; padding:4px 2px; border-radius:14px; }
+@media (max-width:480px) { .solve-seg { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+:root:is([data-font="2"],[data-font="3"]) .solve-seg { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.cf-preset .btn { flex:none; width:auto; min-height:44px; padding-inline:14px; }
+.cf-preset .linkish { overflow-wrap:anywhere; justify-content:center; }
+.cf-box .chip, .navbtn { min-height:44px; }
+.choice-row.elim .ctext { opacity:1; color:var(--text-2); text-decoration-thickness:2px; }
+.choice-row.elim .elim-btn, .qcell.cur { color:var(--accent-ink); background:var(--accent-soft); }
+.elim-btn,.qcell { border-color:var(--text-2); }
+.qcell.done:not(.cur) { background:var(--surface-2); }
+.qcell.blank { border-style:dashed; }
+.qcell.flag { position:relative; box-shadow:none; }
+.qcell.flag::after { content:'★'; position:absolute; right:0; top:0; font-size:12px; line-height:1; color:var(--accent-ink); }
+.qjump { margin-block:12px; gap:10px; }
+.qjump .label { display:flex; align-items:center; gap:8px; margin:0; }
+.qjump .input { color:var(--text); background:var(--surface); border:1px solid var(--text-2); border-radius:10px; padding:6px; font:inherit; width:4.5em; }
+.qjump .btn { width:auto; min-width:64px; }
+.sheet .chips { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+.sheet .chip { padding:2px; white-space:normal; min-height:44px; }
+@media (max-width:360px) { .sheet .chips { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (min-width:960px) {
+  .sbody:has(.qpane) { max-width:1100px; }
+  .qright { border-left:1px solid var(--text-2); padding-left:20px; }
+}
 </style>
 
 <main id="main"><p id="boot">読み込み中…</p></main>
