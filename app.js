@@ -380,6 +380,224 @@ export function memoList(memos, query = "") {
     .map(([id, m]) => ({ id, t: m.t, at: m.at || 0 })).sort((a, b) => b.at - a.at);
 }
 
+// ---------- V2.2: 直前1か月向けUX基盤（試験日・進捗・徹底復習・弱点洗い出し） ----------
+export const DEFAULT_EXAM_DATE = "2027-01-31";
+const WD_JA = ["日", "月", "火", "水", "木", "金", "土"];
+export function examDateOk(s) {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  if (y < 2025 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+export const examDateStr = p => examDateOk(p?.settings?.examDate) ? p.settings.examDate : DEFAULT_EXAM_DATE;
+export function examDateObj(p) {
+  const [y, m, d] = examDateStr(p).split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+export function formatExamDateJa(str) {
+  const ok = examDateOk(str) ? str : DEFAULT_EXAM_DATE;
+  const [y, m, d] = ok.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${y}年${m}月${d}日（${WD_JA[dt.getDay()]}）`;
+}
+
+// 全体および全13科目の進捗集計（未習得問題数と残り日数から今日の目安を算出）
+export function studySummary(p, questions, now = Date.now(), parts = ["A", "B", "C"]) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const examDate = examDateStr(p);
+  const daysLeft = daysUntil(examDateObj(p), now);
+  const leftForPace = Math.max(1, daysLeft);
+  const bySubj = Object.fromEntries(SUBJECTS.map(s => [s.id, {
+    id: s.id, name: s.name, part: s.part, group: s.group, inParts: parts.includes(s.part),
+    total: 0, answered: 0, ok: 0, mastered: 0, wrong: 0, flag: 0,
+  }]));
+  let total = 0, answered = 0, ok = 0, mastered = 0, wrongCount = 0, flagCount = 0, reviewCount = 0;
+  for (const q of qs) {
+    const b = bySubj[q.subj];
+    if (!b) continue;
+    const e = p.q?.[q.id];
+    const has = !!(e?.n > 0), isOk = has && lastOk(e), isM = isOk && !e.u, isW = isWrong(e), isF = !!(e?.flag || e?.u === 1), isR = isF || isDue(e, now);
+    b.total++;
+    if (has) { b.answered++; if (isOk) b.ok++; if (isM) b.mastered++; }
+    if (isW) b.wrong++;
+    if (isF) b.flag++;
+    if (b.inParts) {
+      total++;
+      if (has) { answered++; if (isOk) ok++; if (isM) mastered++; }
+      if (isW) wrongCount++;
+      if (isF) flagCount++;
+      if (isR) reviewCount++;
+    }
+  }
+  const unmastered = Math.max(0, total - mastered);
+  const autoDaily = Math.max(5, Math.ceil(unmastered / leftForPace));
+  const s = p.settings || {};
+  const manual = !!(s.goalSet ?? (s.goal != null && s.goal !== 20));
+  const dailyTarget = manual ? (s.goal || 20) : autoDaily;
+  const todayDone = p.days?.[dayKey(now)] || 0;
+  const todayRate = dailyTarget ? Math.min(1, todayDone / dailyTarget) : 0;
+  const subjects = SUBJECTS.map(sb => {
+    const b = bySubj[sb.id];
+    return { ...b, attemptRate: b.total ? b.answered / b.total : 0, accuracyRate: b.answered ? b.ok / b.answered : null };
+  });
+  return {
+    examDate, daysLeft, leftForPace, total, answered, ok, mastered, unmastered,
+    wrongCount, flagCount, reviewCount,
+    attemptRate: total ? answered / total : 0,
+    accuracyRate: answered ? ok / answered : null,
+    autoDaily, manual, dailyTarget, todayDone, todayRate, subjects,
+  };
+}
+
+// 間違えた問題だけ・要復習（ふせん・自信なし）だけ・今日の集中復習（間違い＋要復習＋未着手から自動編成）
+export function wrongOnlyIds(p, questions, parts = ["A", "B", "C"]) {
+  return (questions || [])
+    .filter(q => own(SUBJ, q.subj) && parts.includes(SUBJ[q.subj].part) && isWrong(p.q?.[q.id]))
+    .sort((a, b) => {
+      const ea = p.q[a.id], eb = p.q[b.id];
+      return (ea.c / ea.n) - (eb.c / eb.n) || (ea.last || 0) - (eb.last || 0);
+    })
+    .map(q => q.id);
+}
+export function flaggedReviewIds(p, questions, parts = ["A", "B", "C"]) {
+  return (questions || [])
+    .filter(q => own(SUBJ, q.subj) && parts.includes(SUBJ[q.subj].part) && (p.q?.[q.id]?.flag || p.q?.[q.id]?.u === 1))
+    .sort((a, b) => {
+      const ea = p.q[a.id], eb = p.q[b.id];
+      return (eb.flag ? 1 : 0) - (ea.flag ? 1 : 0) || (eb.u ? 1 : 0) - (ea.u ? 1 : 0) || (ea.last || 0) - (eb.last || 0);
+    })
+    .map(q => q.id);
+}
+export function buildFocusedReview(p, questions, n = 10, now = Date.now(), parts = ["A", "B", "C"], rng = Math.random) {
+  const qs = (questions || []).filter(q => own(SUBJ, q.subj) && parts.includes(SUBJ[q.subj].part));
+  const wrongPool = wrongOnlyIds(p, qs, parts);
+  const wrongSet = new Set(wrongPool);
+  const reviewPool = qs
+    .filter(q => {
+      if (wrongSet.has(q.id)) return false;
+      const e = p.q?.[q.id];
+      return !!(e?.flag || e?.u === 1 || isDue(e, now));
+    })
+    .sort((a, b) => {
+      const ea = p.q[a.id], eb = p.q[b.id];
+      const pa = ea.flag ? 0 : ea.u === 1 ? 1 : 2;
+      const pb = eb.flag ? 0 : eb.u === 1 ? 1 : 2;
+      return pa - pb || (dueAt(ea) || 0) - (dueAt(eb) || 0);
+    })
+    .map(q => q.id);
+  const reviewSet = new Set(reviewPool);
+  const freshPool = shuffle(qs.filter(q => !wrongSet.has(q.id) && !reviewSet.has(q.id) && !(p.q?.[q.id]?.n > 0)).map(q => q.id), rng);
+  const out = [], seen = new Set(), counts = { wrong: 0, review: 0, fresh: 0, other: 0 };
+  const take = (arr, key) => {
+    for (const id of arr) {
+      if (out.length >= n) break;
+      if (seen.has(id)) continue;
+      seen.add(id); out.push(id); counts[key]++;
+    }
+  };
+  take(wrongPool, "wrong");
+  take(reviewPool, "review");
+  take(freshPool, "fresh");
+  if (out.length < n) {
+    const rest = qs.filter(q => !seen.has(q.id)).sort((a, b) => {
+      const ea = p.q?.[a.id], eb = p.q?.[b.id];
+      return ((ea?.c || 0) / Math.max(1, ea?.n || 1)) - ((eb?.c || 0) / Math.max(1, eb?.n || 1)) || (ea?.last || 0) - (eb?.last || 0);
+    }).map(q => q.id);
+    take(rest, "other");
+  }
+  return { ids: out, counts, pool: { wrong: wrongPool.length, review: reviewPool.length, fresh: freshPool.length } };
+}
+
+// 単元（テーマ）に対応するまとめ表カードを refs 重複度から特定（該当がなければ同科目の先頭カード）
+export function findNoteForTheme(themeId, subj, themeQs, notesMap) {
+  const qids = themeQs?.[themeId] || [];
+  const qSet = new Set(qids);
+  let best = null;
+  for (const [s, nt] of Object.entries(notesMap || {})) {
+    for (const c of nt?.cards || []) {
+      let hits = 0;
+      for (const r of c.refs || []) if (qSet.has(r)) hits++;
+      if (!hits) continue;
+      const sameSubj = s === subj ? 1 : 0;
+      if (!best || hits > best.hits || (hits === best.hits && sameSubj > best.sameSubj)) {
+        best = { subj: s, id: c.id, title: c.title, hits, sameSubj };
+      }
+    }
+  }
+  if (best) return { subj: best.subj, id: best.id, title: best.title, hits: best.hits };
+  const fallback = notesMap?.[subj]?.cards?.[0];
+  return fallback ? { subj, id: fallback.id, title: fallback.title, hits: 0 } : null;
+}
+
+// 弱点単元の自動抽出（履歴が少ない時は重要頻出単元を案内）
+export function extractWeaknesses(p, questions, themes, tags, notesMap, parts = ["A", "B", "C"], limit = 6) {
+  const qs = (questions || []).filter(q => own(SUBJ, q.subj) && parts.includes(SUBJ[q.subj].part));
+  const qById = Object.fromEntries(qs.map(q => [q.id, q]));
+  const themeQs = {};
+  for (const [qid, ts] of Object.entries(tags || {})) {
+    if (!qById[qid]) continue;
+    for (const t of ts) (themeQs[t] ||= []).push(qid);
+  }
+  const allUnits = [];
+  for (const [subj, arr] of Object.entries(themes || {})) {
+    if (!own(SUBJ, subj) || !parts.includes(SUBJ[subj].part)) continue;
+    for (const th of arr || []) {
+      const qids = (themeQs[th.id] || []).slice();
+      if (!qids.length) continue;
+      let done = 0, ok = 0, wrong = 0, wrongTotal = 0;
+      for (const qid of qids) {
+        const e = p.q?.[qid];
+        if (!(e?.n > 0)) continue;
+        done++;
+        if (lastOk(e)) ok++;
+        else wrong++;
+        wrongTotal += Math.max(0, e.n - e.c);
+      }
+      const rate = done ? ok / done : null;
+      const orderedQids = qids.slice().sort((a, b) => {
+        const ea = p.q?.[a], eb = p.q?.[b];
+        const pa = isWrong(ea) ? 0 : (ea?.flag || ea?.u === 1) ? 1 : !(ea?.n > 0) ? 2 : 3;
+        const pb = isWrong(eb) ? 0 : (eb?.flag || eb?.u === 1) ? 1 : !(eb?.n > 0) ? 2 : 3;
+        return pa - pb || (qById[b].exam - qById[a].exam);
+      });
+      allUnits.push({
+        themeId: th.id, themeName: th.name, subj, subjName: SUBJ[subj].name,
+        total: qids.length, done, ok, wrong, wrongTotal, rate,
+        note: findNoteForTheme(th.id, subj, themeQs, notesMap),
+        qids: orderedQids, recommended: false,
+      });
+    }
+  }
+  const weakUnits = allUnits
+    .filter(u => u.done >= 1 && (u.wrong > 0 || (u.rate != null && u.rate < 0.7)))
+    .sort((a, b) => (a.wrong > 0 ? 0 : 1) - (b.wrong > 0 ? 0 : 1) || (a.rate ?? 1) - (b.rate ?? 1) || b.wrong - a.wrong || b.wrongTotal - a.wrongTotal || b.total - a.total);
+  const sum = studySummary(p, qs, Date.now(), parts);
+  const weakSubjects = sum.subjects
+    .filter(s => s.inParts && s.answered >= 1 && ((s.accuracyRate != null && s.accuracyRate < 0.7) || (s.wrong >= 2 && (s.accuracyRate ?? 1) < 0.8)))
+    .sort((a, b) => (a.accuracyRate ?? 1) - (b.accuracyRate ?? 1) || b.wrong - a.wrong);
+  if (weakUnits.length >= 2) {
+    return { mode: "history", historyCount: weakUnits.length, items: weakUnits.slice(0, limit), weakSubjects };
+  }
+  const picked = weakUnits.slice(0, limit);
+  const usedIds = new Set(picked.map(x => x.themeId));
+  const usedSubj = new Set(picked.map(x => x.subj));
+  const byFreq = allUnits.filter(u => !usedIds.has(u.themeId)).sort((a, b) => b.total - a.total || (b.note ? 1 : 0) - (a.note ? 1 : 0));
+  for (const u of byFreq) {
+    if (picked.length >= limit) break;
+    if (usedSubj.has(u.subj)) continue;
+    usedSubj.add(u.subj); usedIds.add(u.themeId);
+    picked.push({ ...u, recommended: true });
+  }
+  for (const u of byFreq) {
+    if (picked.length >= limit) break;
+    if (usedIds.has(u.themeId)) continue;
+    usedIds.add(u.themeId);
+    picked.push({ ...u, recommended: true });
+  }
+  return { mode: "recommended", historyCount: weakUnits.length, items: picked, weakSubjects };
+}
+
 // ---------- V2: バックアップ（書き出し・読み込み） ----------
 export const BACKUP_MAX = 5 * 1024 * 1024;
 export const BACKUP_APP = "kaigo-sukima";
@@ -401,7 +619,7 @@ export function parseBackupText(text) {
     if (body.v === 5 && plainObj(body.p)) { prog = cleanProgress(unpackProgress(body)); if (kind === "raw") kind = "packed"; }
     else if (plainObj(body.q) && plainObj(body.days)) prog = cleanProgress(body);
   } catch { prog = null; }
-  if (!prog || !Object.keys(prog.q).length && !Object.keys(prog.days).length && !Object.keys(prog.memos || {}).length) return { ok: false, why: "記録が入っていません" };
+  if (!prog || !Object.keys(prog.q).length && !Object.keys(prog.days).length && !Object.keys(prog.memos || {}).length && !prog.settings?.examDate) return { ok: false, why: "記録が入っていません" };
   return { ok: true, kind, progress: prog, stats: { q: Object.keys(prog.q).length, days: Object.keys(prog.days).length, memos: Object.keys(prog.memos || {}).length } };
 }
 // 冪等マージ: 同じ控えを何度合わせても回数・日数が増えない（問題ごと・日ごとに「大きい／新しい方」を採る）
@@ -427,6 +645,9 @@ export function mergeBackup(cur, imp) {
   }
   const eh = cleanExamHist([...(cur.eh || []), ...(imp.eh || [])]);
   if (eh.length) out.eh = eh;
+  const cs = cur.settings || {}, is = imp.settings || {};
+  if ((is.at || 0) > (cs.at || 0)) out.settings = { ...cs, ...is };
+  else if (!cs.examDate && examDateOk(is.examDate)) out.settings = { ...cs, examDate: is.examDate };
   return out;
 }
 // 上書き復元: 世代を1つ進めて、今の記録を捨てて控えの記録にする
@@ -539,7 +760,7 @@ export const gapText = (gap, some) => some ? `あと ${gap}点` : `今回の総�
 
 // 今日のノルマ: 未回答＋復習を、試験までの日数で割る。自分で目標を決めていればそちら。
 export function dailyGoal(p, ids, now) {
-  const left = Math.max(1, daysUntil(EXAM_DATE, now));
+  const left = Math.max(1, daysUntil(examDateObj(p), now));
   let todo = 0;
   for (const id of ids) { const e = p.q[id]; if (!(e?.n > 0) || isDue(e, now)) todo++; }
   const auto = Math.max(5, Math.ceil(todo / left));
@@ -760,6 +981,7 @@ export function cleanProgress(raw) {
   out.settings = { font: [0, 1, 2, 3].includes(s.font) ? s.font : 1, goal: num(s.goal, 5, 200) ? Math.round(s.goal) : 20, at: num(s.at, 0, 1e14) ? s.at : 0 };
   if (typeof s.goalSet === "boolean") out.settings.goalSet = s.goalSet;
   if (Array.isArray(s.parts)) { const ps = ["A", "B", "C"].filter(x => s.parts.includes(x)); if (ps.length) out.settings.parts = ps; }
+  if (examDateOk(s.examDate)) out.settings.examDate = s.examDate;
   const eh = cleanExamHist(raw.eh); if (eh.length) out.eh = eh; // 模試の履歴（ある時だけ）
   return out;
 }
@@ -1186,6 +1408,7 @@ const S = {
   prog: emptyProgress(), mine: emptyProgress(), loc: emptyLoc(null), srcs: {}, mode: "pending", uid: null, key: PRE_KEY, dev: null, localOk: true, preHeld: false, genSeen: null, sessOk: true, draft: null, loaded: {}, stack: [], order: "seq", pastView: "exam", openExam: null, openSubj: null, openMock: null, themeSubj: "",
   oxSubj: null, noteSubj: null, noteCard: null, hide: true, shown: {}, whyOpen: {}, confirmReset: false, peek: null,
   exportText: "", msg: "", sync: "local", query: "", dailyOpen: false, ai: null, fresh: null,
+  examEditOpen: false, noteReturn: null,
 };
 
 const BASE = globalThis.location?.hash === "#fixture" ? "fixture/" : "data/"; // #fixture は確かめ用の仮データ（公開では使わない）
@@ -1572,22 +1795,83 @@ function viewHub() {
   </section>`;
 }
 
+function viewWeaknessItems(items, from) {
+  if (!items.length) return `<p class="empty">教材を読み込んでいます…</p>`;
+  return `<div class="weak-list">${items.map(u => {
+    const statText = u.recommended
+      ? `過去問 ${u.total}問出題・未着手`
+      : `正答率 ${pct(u.rate)}（${u.ok}/${u.done}問）・不正解 ${u.wrong}問`;
+    const toneCls = u.recommended ? "none" : tone(u.rate);
+    return `<article class="weak-item">
+      <div class="weak-head">
+        <span class="weak-subj">${esc(u.subjName)}</span>
+        <span class="weak-metric num ${toneCls}">${esc(statText)}</span>
+      </div>
+      <p class="weak-title"><b>${esc(u.themeName)}</b></p>
+      ${u.note ? `<p class="fine">対応するまとめ表: ${esc(u.note.title)}</p>` : ""}
+      <div class="weak-actions">
+        <button class="btn small primary" data-act="weakRetry" data-v="${esc(u.themeId)}">この単元を解き直す</button>
+        ${u.note ? `<button class="btn small" data-act="weakNote" data-subj="${esc(u.note.subj)}" data-v="${esc(u.note.id)}" data-theme="${esc(u.themeId)}" data-from="${esc(from)}">まとめ表で復習</button>` : ""}
+      </div>
+    </article>`;
+  }).join("")}</div>`;
+}
+
+function viewSubjectProgress(subjects, compact = false) {
+  return `<div class="subj-list ${compact ? "compact" : ""}">${subjects.map(s => {
+    const attPct = Math.round(s.attemptRate * 100);
+    return `<button class="subj-row ${s.inParts ? "" : "is-off"}" data-act="startSubj" data-v="${esc(s.id)}" ${s.total ? "" : "disabled"}>
+      <div class="subj-top">
+        <b>${esc(s.name)}</b>
+        <span class="subj-nums num">達成 ${attPct}%（${s.answered}/${s.total}） ／ 正答率 ${pct(s.accuracyRate)}</span>
+      </div>
+      <div class="subj-bars">
+        <span class="bar ${s.accuracyRate == null ? "none" : tone(s.accuracyRate)}" role="img" aria-label="${esc(s.name)} 達成率 ${attPct}% 正答率 ${pct(s.accuracyRate)}"><span style="width:${attPct}%"></span></span>
+      </div>
+    </button>`;
+  }).join("")}</div>`;
+}
+
 function viewHome() {
   const t = now(), p = S.prog;
-  const today = p.days[dayKey(t)] || 0;
-  const all = myIds();
+  const all = myIds(), mp = myParts();
   const due = all.filter(id => isDue(p.q[id], t)).length;
   const soon = all.map(id => p.q[id]).filter(e => e?.n > 0 && dueAt(e) > t && dueAt(e) <= t + 3600e3).sort((a, b) => dueAt(a) - dueAt(b)); // 判定（isDue）と同じ時刻
-  const left = daysUntil(EXAM_DATE, t);
+  const qs = S.past?.questions || [];
+  const sum = studySummary(p, qs, t, mp);
+  const today = sum.todayDone, goal = sum.dailyTarget, left = sum.daysLeft;
   const resume = S.stack.length || RO() ? null : sessLatest(sessMap(), x => !x.done && canResume(x) && sessGenOk(x)); // 要る教材が読み終わってから出す。本人確認中は出すが押せない
-  const g = dailyGoal(p, all, t), goal = g.goal;
+  const wrongOnly = wrongOnlyIds(p, qs, mp);
+  const flagOnly = flaggedReviewIds(p, qs, mp);
+  const focusPreview = buildFocusedReview(p, qs, 10, t, mp, () => 0.5);
   const wrongN = [...allPastIds(), ...allOxIds()].filter(id => { const e = p.q[id]; return isWrong(e) || e?.u; }).length;
   const pr = pred();
+  const wk = S.past && Object.keys(S.themes).length ? extractWeaknesses(p, qs, S.themes, S.tags, S.notes, mp, 3) : null;
+  const isDefaultDate = sum.examDate === DEFAULT_EXAM_DATE;
+  const examHeading = isDefaultDate ? `第39回 筆記試験 ${formatExamDateJa(sum.examDate)}` : `設定した試験日 ${formatExamDateJa(sum.examDate)}`;
+  const countLine = left > 0
+    ? `<span>試験まで あと</span><strong class="num">${left}</strong><span>日</span>`
+    : left === 0
+      ? `<strong class="num">当日</strong><span>です</span>`
+      : `<span>試験から</span><strong class="num">${Math.abs(left)}</strong><span>日経過</span>`;
   return `
   <section class="hero">
-    <div><p class="eyebrow">第39回 筆記試験 2027年1月31日（日）</p>
-    <p class="count"><span>試験まで</span><strong class="num">${left > 0 ? left : 0}</strong><span>日</span></p></div>
+    <div class="hero-main">
+      <div class="hero-eyebrow-row">
+        <p class="eyebrow">${esc(examHeading)}</p>
+        <button class="pill-btn" data-act="toggleExamEdit" aria-expanded="${!!S.examEditOpen}">${S.examEditOpen ? "閉じる" : "試験日を変更"}</button>
+      </div>
+      <p class="count">${countLine}</p>
+    </div>
     <div class="streak"><b class="num">${streak(p.days, t)}</b><span>日連続</span></div>
+    ${S.examEditOpen ? `<div class="exam-editor">
+      <label class="label" for="home-exam-date">試験日</label>
+      <div class="exam-editor-row">
+        <input id="home-exam-date" class="select" type="date" value="${esc(sum.examDate)}" min="2025-01-01" max="2099-12-31">
+        <button class="btn small primary" data-act="saveExamDate" data-src="home-exam-date">保存</button>
+        ${isDefaultDate ? "" : `<button class="btn small" data-act="resetExamDate">第39回に戻す</button>`}
+      </div>
+    </div>` : ""}
     <p class="cheer">${CHEER[dayNo(t) % CHEER.length]}</p>
   </section>
   ${S.mode === "pending" ? `<p class="sync">記録を読み込んでいます…</p>` : ""}
@@ -1595,16 +1879,64 @@ function viewHome() {
     : !S.localOk || S.mode === "local" ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${esc(syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync }))}</span></p>` : ""}
   ${S.sessOk ? "" : `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>途中の答えをこの端末に保存できませんでした（容量がいっぱいなど）。解いている束を閉じると、途中から再開できないおそれがあります。</span></p>`}
   ${resume ? `<button class="resume" data-act="resume" ${S.mode === "pending" ? "disabled" : ""}>${svg('<path d="M8 5v14l11-7z"/>')}<span><b>続きから</b><small>${S.mode === "pending" ? "記録を読み込み中…（終わると再開できます）" : `${esc(resume.title)}　${resume.i + 1}/${resume.items.length}問目`}</small></span></button>` : ""}
-  ${viewHub()}
-  <section class="card quota">
-    <div class="quota-ring">${ring(today / goal, `今日のノルマ ${today} / ${goal}問`)}<div class="quota-num"><b class="num">${today}</b><small>/ ${goal}問</small></div></div>
-    <div class="quota-side">
-      <p class="label">今日のノルマ${g.manual ? "（自分で決めた目標）" : ""}</p>
-      <p class="quota-msg">${today >= goal ? '<b class="ok-t">○ 達成しました。この調子です</b>' : `あと <b class="num">${goal - today}</b> 問`}</p>
-      <p class="fine">${g.manual ? `逆算のめやすは1日 ${g.auto}問` : `未回答と復習 ${g.todo}問 ÷ 残り${g.left}日`}</p>
+  <section class="card focus-review" aria-label="今日の集中復習">
+    <div class="focus-head">
+      <div>
+        <h2 class="card-h">今日の集中復習</h2>
+        <p class="fine">間違い・要復習・未着手から自動で出題します</p>
+      </div>
+      <button class="pill-btn" data-act="goReview">復習メニュー</button>
     </div>
-    <button class="btn primary" data-act="quota" ${S.past ? "" : "disabled"}>${today >= goal ? "もう少し解く（10問）" : `ノルマを始める（${Math.min(20, goal - today)}問）`}</button>
+    <div class="focus-pills">
+      <span class="fpill ng">間違い <b class="num">${focusPreview.pool.wrong}</b>問</span>
+      <span class="fpill warn">要復習 <b class="num">${focusPreview.pool.review}</b>問</span>
+      <span class="fpill">未着手 <b class="num">${focusPreview.pool.fresh}</b>問</span>
+    </div>
+    <div class="focus-cta">
+      <button class="btn primary" data-act="focusReview" data-n="10" ${S.past ? "" : "disabled"}>10問で開始<small class="btn-sub">間違い${focusPreview.counts.wrong}・要復習${focusPreview.counts.review}・未着手${focusPreview.counts.fresh}</small></button>
+      <button class="btn" data-act="focusReview" data-n="20" ${S.past ? "" : "disabled"}>20問で開始<small class="btn-sub">じっくり徹底復習</small></button>
+    </div>
+    <div class="focus-sub">
+      <button class="btn small" data-act="wrongOnlyReview" ${wrongOnly.length ? "" : "disabled"}>間違えた問題だけ（${wrongOnly.length}問）</button>
+      <button class="btn small" data-act="flagOnlyReview" ${flagOnly.length ? "" : "disabled"}>要復習（ふせん）だけ（${flagOnly.length}問）</button>
+    </div>
   </section>
+  <section class="card quota">
+    <div class="quota-ring">${ring(today / goal, `今日の目安 ${today} / ${goal}問`)}<div class="quota-num"><b class="num">${today}</b><small>/ ${goal}問</small></div></div>
+    <div class="quota-side">
+      <p class="label">今日の目安${sum.manual ? "（自分で決めた目標）" : ""}</p>
+      <p class="quota-msg">${today >= goal ? '<b class="ok-t">○ 達成しました。この調子です</b>' : `あと <b class="num">${goal - today}</b> 問`}</p>
+      <p class="fine">${sum.manual ? `残り${sum.leftForPace}日・未習得${sum.unmastered}問からの目安は1日 ${sum.autoDaily}問` : `未習得 ${sum.unmastered}問 ÷ 残り${sum.leftForPace}日`}</p>
+    </div>
+    <div class="meter quota-meter" role="img" aria-label="本日の進捗 ${Math.round(sum.todayRate * 100)}%"><span style="width:${Math.round(sum.todayRate * 100)}%"></span></div>
+    <div class="kpi-row">
+      <div class="kpi"><span class="label">全体の解答率</span><b class="num">${pct(sum.attemptRate)}</b><small>${sum.answered}/${sum.total}問</small></div>
+      <div class="kpi"><span class="label">全体の正答率</span><b class="num">${pct(sum.accuracyRate)}</b><small>直近正解 ${sum.ok}問</small></div>
+      <div class="kpi"><span class="label">未習得</span><b class="num">${sum.unmastered}</b><small>残り問題</small></div>
+    </div>
+    <button class="btn primary" data-act="quota" ${S.past ? "" : "disabled"}>${today >= goal ? "もう少し解く（10問）" : `今日の目安を進める（${Math.min(20, Math.max(5, goal - today))}問）`}</button>
+  </section>
+  ${wk ? `<section class="card weakness-card" id="home-weakness">
+    <div class="focus-head">
+      <div>
+        <h2 class="card-h">弱点単元とまとめ表</h2>
+        <p class="fine">${wk.mode === "history" ? "正答率が低い単元と不正解が多い単元を抽出しています" : "履歴が少ないため、出題数の多い重要単元を表示しています"}</p>
+      </div>
+      <span class="badge ${wk.mode === "history" ? "ng" : "ok"}">${wk.mode === "history" ? "履歴から抽出" : "重要頻出単元"}</span>
+    </div>
+    ${viewWeaknessItems(wk.items, "home")}
+    <button class="btn small" data-act="goWeakness">弱点一覧と全13科目の進捗を見る</button>
+  </section>` : ""}
+  ${S.past ? `<section class="card subj-overview">
+    <div class="focus-head">
+      <div>
+        <h2 class="card-h">全13科目の進捗</h2>
+        <p class="fine">達成率と正答率を一覧で表示します。科目を選ぶと演習に入ります</p>
+      </div>
+    </div>
+    ${viewSubjectProgress(sum.subjects, true)}
+  </section>` : ""}
+  ${viewHub()}
   ${S.past ? viewPredict(pr) : loadingPast()}
   <div class="duo">
     <button class="review ${due ? "" : "is-empty"}" data-act="review" ${due ? "" : "disabled"}>
@@ -1625,7 +1957,7 @@ function viewHome() {
   ${viewDaily()}
   <h2 class="h">学習カレンダー <small>直近12週</small></h2>
   ${viewGrass()}
-  ${myParts().length < 3 ? `<p class="fine">受けるパート: ${myParts().join("・")}（分析の画面の設定で変えられます）。演習とノルマはこのパートから出します。</p>` : ""}`;
+  ${mp.length < 3 ? `<p class="fine">受けるパート: ${mp.join("・")}（分析の画面の設定で変えられます）。演習とノルマはこのパートから出します。</p>` : ""}`;
 }
 
 function viewPredict(pr) {
@@ -1713,7 +2045,7 @@ function viewGrass() {
 
 // ---------- 解く（入口） ----------
 const ORDERS = [["seq", "順番"], ["rand", "ランダム"], ["wrong", "まちがえた問題"], ["new", "未回答"]];
-const SOLVE_VIEWS = [["past", "過去問"], ["ox", "一問一答"], ["gloss", "用語"], ["mock", "模試"], ["wrong", "間違い"], ["custom", "カスタム"]];
+const SOLVE_VIEWS = [["past", "過去問"], ["ox", "一問一答"], ["gloss", "用語"], ["mock", "模試"], ["wrong", "復習"], ["custom", "カスタム"]];
 
 function viewSolveTab() {
   const seg = `<div class="seg solve-seg" role="tablist">${SOLVE_VIEWS.map(([v, l]) =>
@@ -1887,19 +2219,51 @@ function wrongIdsBy() {
 }
 
 function viewWrong() {
+  const t = now(), p = S.prog, qs = S.past?.questions || [], mp = myParts();
+  const focus = buildFocusedReview(p, qs, 10, t, mp, () => 0.5);
+  const wrongOnly = wrongOnlyIds(p, qs, mp);
+  const flagOnly = flaggedReviewIds(p, qs, mp);
   const by = wrongIdsBy(), all = Object.values(by).flatMap(x => [...x.w, ...x.u]);
   const nw = Object.values(by).reduce((a, x) => a + x.w.length, 0), nu = Object.values(by).reduce((a, x) => a + x.u.length, 0);
-  if (!all.length) return `<p class="empty">まちがえた問題と「自信がなかった」問題がここに集まります。解き直して正解すると外れます。</p>`;
-  return `<section class="card wrong-sum"><div class="today-row"><div><p class="label">まちがえた</p><p class="big num ng-t">${nw}<small>問</small></p></div>
+  const dis = S.past ? "" : "disabled";
+  return `<section class="card focus-review">
+    <h2 class="card-h">今日の集中復習</h2>
+    <p class="fine">間違い・要復習・未着手から、優先度順に10問または20問を自動で編成します。</p>
+    <div class="focus-pills">
+      <span class="fpill ng">間違い <b class="num">${focus.pool.wrong}</b>問</span>
+      <span class="fpill warn">要復習 <b class="num">${focus.pool.review}</b>問</span>
+      <span class="fpill">未着手 <b class="num">${focus.pool.fresh}</b>問</span>
+    </div>
+    <div class="focus-cta">
+      <button class="btn primary" data-act="focusReview" data-n="10" ${dis}>10問で開始<small class="btn-sub">間違い${focus.counts.wrong}・要復習${focus.counts.review}・未着手${focus.counts.fresh}</small></button>
+      <button class="btn" data-act="focusReview" data-n="20" ${dis}>20問で開始<small class="btn-sub">直前まとめ復習</small></button>
+    </div>
+  </section>
+  <h2 class="h">反復モード</h2>
+  <div class="repeat-grid">
+    <section class="card repeat-card">
+      <p class="label">間違えた問題だけ</p>
+      <p class="big num ng-t">${wrongOnly.length}<small>問</small></p>
+      <p class="fine">直近で不正解の過去問を正解するまで反復します。</p>
+      <button class="btn small primary" data-act="wrongOnlyReview" ${wrongOnly.length ? "" : "disabled"}>${wrongOnly.length ? "間違えた問題だけ解く" : "間違いはありません"}</button>
+    </section>
+    <section class="card repeat-card">
+      <p class="label">要復習（ふせん）だけ</p>
+      <p class="big num warn-t">${flagOnly.length}<small>問</small></p>
+      <p class="fine">☆ふせん・自信なしを付けた過去問だけを集めます。</p>
+      <button class="btn small" data-act="flagOnlyReview" ${flagOnly.length ? "" : "disabled"}>${flagOnly.length ? "要復習だけ解く" : "ふせんはありません"}</button>
+    </section>
+  </div>
+  <h2 class="h">科目別の間違い・自信なし</h2>
+  ${all.length ? `<section class="card wrong-sum"><div class="today-row"><div><p class="label">まちがえた</p><p class="big num ng-t">${nw}<small>問</small></p></div>
     <div><p class="label">自信なし</p><p class="big num warn-t">${nu}<small>問</small></p></div></div>
-    <button class="btn primary" data-act="refs" data-v="${esc(all.join(","))}" data-title="間違いノート">ぜんぶ解き直す（${all.length}問）</button></section>
-  <h2 class="h">科目ごと</h2>
+    <button class="btn" data-act="refs" data-v="${esc(all.join(","))}" data-title="間違いノート">一問一答を含めてぜんぶ解き直す（${all.length}問）</button></section>
   <div class="list">${SUBJECTS.filter(s => by[s.id]).map(s => {
     const x = by[s.id], ids = [...x.w, ...x.u];
     return `<button class="row" data-act="refs" data-v="${esc(ids.join(","))}" data-title="間違いノート ${esc(s.name)}">
       <div class="row-main"><b>${s.name}</b><small>まちがえた ${x.w.length}問・自信なし ${x.u.length}問</small></div>
       <div class="row-side"><span class="go">解き直す</span>${CHEV}</div></button>`;
-  }).join("")}</div>`;
+  }).join("")}</div>` : `<p class="empty">まちがえた問題と「自信がなかった」問題がここに科目別で集まります。解き直して正解すると外れます。</p>`}`;
 }
 
 // ---------- 用語 ----------
@@ -2003,7 +2367,16 @@ function viewCard(c, subj, backAct) {
     const k = `${c.id}:${r}`, on = S.shown[k];
     return `<td class="mask ${on ? "on" : ""}"><button data-act="cell" data-v="${esc(k)}" aria-label="${on ? esc(v) : "かくした答え。タップで見る"}">${on ? esc(v) : "見る"}</button></td>`;
   };
+  const ret = backAct === "noteBack" && S.noteReturn && S.noteReturn.cardId === c.id ? S.noteReturn : null;
+  const retBar = ret ? `<section class="card note-return" aria-label="弱点単元からの移動">
+    <p class="label">弱点単元「${esc(ret.themeName || c.title)}」の復習</p>
+    <div class="note-return-actions">
+      ${ret.themeId ? `<button class="btn small primary" data-act="weakRetry" data-v="${esc(ret.themeId)}">この単元の問題を解き直す</button>` : refs.length ? `<button class="btn small primary" data-act="refs" data-v="${esc(refs.join(","))}" data-title="${esc(c.title)}">関連過去問を解く（${refs.length}問）</button>` : ""}
+      <button class="btn small" data-act="returnFromNote">${ret.from === "home" ? "ホームの弱点へ戻る" : ret.from === "result" ? "復習メニューへ" : "弱点一覧へ戻る"}</button>
+    </div>
+  </section>` : "";
   return `${backAct === "peekBack" ? "" : `<button class="back" data-act="${backAct}">${svg('<path d="m14 6-6 6 6 6"/>')}${SUBJ[subj]?.name || "科目の一覧"}</button>`}
+  ${retBar}
   <h1 class="title">${esc(c.title)}</h1>${c.lead ? `<p class="lead">${esc(c.lead)}</p>` : ""}
   ${c.point.length ? `<section class="nsec"><h2>単元の要点</h2>${c.point.map(t => `<p>${esc(t)}</p>`).join("")}</section>` : ""}
   <div class="seg"><button data-act="hide" data-v="0" aria-selected="${!S.hide}">ぜんぶ見る</button><button data-act="hide" data-v="1" aria-selected="${S.hide}">右の列をかくす</button></div>
@@ -2250,13 +2623,12 @@ function viewBackup() {
     ${S.bkMsg ? `<p class="fine" role="status" id="bk-msg">${esc(S.bkMsg)}</p>` : ""}</details>`;
 }
 function viewStats() {
-  const p = S.prog, t = now();
-  const subj = SUBJECTS.map(s => ({ s, st: nowRate(p, S.past ? S.past.questions.filter(q => q.subj === s.id).map(q => q.id) : []) }));
-  const weak = subj.filter(x => x.st.done >= 3).sort((a, b) => a.st.rate - b.st.rate).slice(0, 3);
-  const themeWeak = themeList("").map(th => ({ th, r: nowRate(p, S.themeQs[th.id] || []) })).filter(x => x.r.done >= 3).sort((a, b) => a.r.rate - b.r.rate || b.r.done - a.r.done).slice(0, 5);
+  const p = S.prog, t = now(), mp = myParts(), qs = S.past?.questions || [];
+  const sum = studySummary(p, qs, t, mp);
+  const wk = S.past && Object.keys(S.themes).length ? extractWeaknesses(p, qs, S.themes, S.tags, S.notes, mp, 6) : null;
   const days = [];
   for (let i = 29; i >= 0; i--) { const d = new Date(t); d.setDate(d.getDate() - i); days.push([d, p.days[dayKey(+d)] || 0]); }
-  const goal = dailyGoal(p, myIds(), t).goal;
+  const goal = sum.dailyTarget;
   const max = Math.max(goal, ...days.map(d => d[1]));
   const total = days.reduce((a, d) => a + d[1], 0);
   const flags = Object.entries(p.q).filter(([, e]) => e.flag).map(([id]) => id);
@@ -2265,39 +2637,56 @@ function viewStats() {
     const o = S.oxById[id]; if (o) return `一問一答　${esc(o.q.slice(0, 40))}…`;
     const g = S.gById[id]; return g ? `用語　${esc(g.term)}` : esc(id);
   };
-  const pr = pred(), vd = verdict(pr, myParts());
+  const pr = pred(), vd = verdict(pr, mp);
   const syncText = syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync, standalone: standalone() });
-  const g = dailyGoal(p, myIds(), t);
+  const isDefaultDate = sum.examDate === DEFAULT_EXAM_DATE;
   return `<h1 class="title">分析</h1>
   <p class="sync ${!S.localOk ? "error" : S.mode === "user" ? S.sync : "local"}">${syncText}</p>${viewBackup()}
+  <section class="card weakness-card" id="weakness-section">
+    <div class="focus-head">
+      <div>
+        <h2 class="card-h">弱点単元の洗い出し</h2>
+        <p class="fine">${wk?.mode === "history" ? "解答履歴から正答率が低い単元・不正解が多い単元を抽出しています" : "解答履歴が少ないため、出題数の多い重要単元を案内しています"}</p>
+      </div>
+      ${wk ? `<span class="badge ${wk.mode === "history" ? "ng" : "ok"}">${wk.mode === "history" ? `${wk.historyCount}単元検出` : "重要頻出単元"}</span>` : ""}
+    </div>
+    ${wk?.weakSubjects?.length ? `<div class="weak-subjs"><p class="label">正答率が低い科目</p><div class="chips">${wk.weakSubjects.slice(0, 4).map(s => `<button class="chip" data-act="startSubjWeak" data-v="${esc(s.id)}">${esc(s.name)} ${pct(s.accuracyRate)}</button>`).join("")}</div></div>` : ""}
+    ${wk ? viewWeaknessItems(wk.items, "stats") : loadingPast()}
+  </section>
+  <h2 class="h" id="subject-progress">全13科目の達成率と正答率</h2>
+  <div class="card">
+    <div class="kpi-row">
+      <div class="kpi"><span class="label">全体解答率</span><b class="num">${pct(sum.attemptRate)}</b><small>${sum.answered}/${sum.total}問</small></div>
+      <div class="kpi"><span class="label">全体正答率</span><b class="num">${pct(sum.accuracyRate)}</b><small>直近正解 ${sum.ok}問</small></div>
+      <div class="kpi"><span class="label">今日の目安</span><b class="num">${sum.dailyTarget}問</b><small>残り${sum.leftForPace}日</small></div>
+    </div>
+    ${viewSubjectProgress(sum.subjects, false)}
+    <p class="fine">バーの幅は達成率（解答済み割合）、色は正答率（緑 6割以上・黄 4〜6割・赤 4割未満）です。科目を選ぶと演習に入ります。</p>
+  </div>
   <h2 class="h">予測点の移り変わり</h2>
   <div class="card">${predLine()}</div>
   <h2 class="h">模試の点数の履歴</h2>${viewExamHist(5)}
-  ${vd?.kind === "hold" ? `<p class="fine">${myParts().length < 3 ? `受けるパート ${myParts().join("・")} の` : "総合の"}判定は保留です（${HOLD_WHY[vd.why] || "合格点が不明"}）。</p>` : ""}
-  ${pr?.ready ? `<div class="parts3">${["A", "B", "C"].map(pt => { const x = pr.parts[pt]; return `<div class="pp ${myParts().includes(pt) ? (x.ok == null ? "" : x.ok ? "ok" : "ng") : "off"}"><span class="pp-name">パート${pt}</span>${partNum(x, true, countHold(pr, pt))}${countHold(pr, pt) ? `<span class="pp-v">判定保留</span>` : `<span class="pp-s">点数 ${mark(x.reach, "届く", "届かない")}</span><span class="pp-s">全群 ${x.allGroups ? '<span class="ok-t">得点あり</span>' : '<span class="ng-t">0点・未着手</span>'}</span>`}</div>`; }).join("")}</div><p class="fine">第39回の目安（パートの基準点は第38回の公式）。</p>` : ""}
+  ${vd?.kind === "hold" ? `<p class="fine">${mp.length < 3 ? `受けるパート ${mp.join("・")} の` : "総合の"}判定は保留です（${HOLD_WHY[vd.why] || "合格点が不明"}）。</p>` : ""}
+  ${pr?.ready ? `<div class="parts3">${["A", "B", "C"].map(pt => { const x = pr.parts[pt]; return `<div class="pp ${mp.includes(pt) ? (x.ok == null ? "" : x.ok ? "ok" : "ng") : "off"}"><span class="pp-name">パート${pt}</span>${partNum(x, true, countHold(pr, pt))}${countHold(pr, pt) ? `<span class="pp-v">判定保留</span>` : `<span class="pp-s">点数 ${mark(x.reach, "届く", "届かない")}</span><span class="pp-s">全群 ${x.allGroups ? '<span class="ok-t">得点あり</span>' : '<span class="ng-t">0点・未着手</span>'}</span>`}</div>`; }).join("")}</div><p class="fine">第39回の目安（パートの基準点は第38回の公式）。</p>` : ""}
   ${viewMyNotes()}
-  <h2 class="h">科目別の正答率</h2>
-  <div class="card"><div class="subjbars">${subj.map(({ s, st }) => `<div class="sb"><span class="sb-name">${s.name}<small> ${st.done}問</small></span>${bar(st.rate)}<span class="num">${pct(st.rate)}</span></div>`).join("")}</div>
-  <p class="fine">答えた問題のうち、最後に正解した割合。棒の色は 緑 6割以上・黄 4〜6割・赤 4割未満。</p></div>
-  <h2 class="h">苦手な科目</h2>
-  ${weak.length ? `<ol class="weak">${weak.map(({ s, st }) => `<li><button class="row" data-act="startSubjWeak" data-v="${s.id}"><div class="row-main"><b>${s.name}</b><small>正答率 ${pct(st.rate)}・${st.done}問答えた</small></div><div class="row-side"><span class="go">まちがえた問題を解く</span></div></button></li>`).join("")}</ol>` : `<p class="empty">3問以上答えた科目から、正答率の低い順に出します。</p>`}
-  ${Object.keys(S.themes).length ? `<h2 class="h">苦手なテーマ</h2>${themeWeak.length ? `<div class="list">${themeRows(themeWeak.map(x => x.th), true)}</div>` : `<p class="empty">3問以上答えたテーマから、正答率の低い順に出します。</p>`}` : ""}
   <h2 class="h">最近30日の解いた数 <small class="num">合計 ${total}問</small></h2>
   <div class="days" role="img" aria-label="最近30日の解いた数。合計${total}問">
-    <div class="goal-line" style="bottom:${goal / max * 100}%"><span>ノルマ ${goal}</span></div>
+    <div class="goal-line" style="bottom:${goal / max * 100}%"><span>目安 ${goal}</span></div>
     ${days.map(([d, n], i) => `<div class="day ${i === 29 ? "is-today" : ""}" title="${d.getMonth() + 1}/${d.getDate()} ${n}問"><span style="height:${n / max * 100}%"></span></div>`).join("")}
   </div>
   <div class="days-axis num"><span>${days[0][0].getMonth() + 1}/${days[0][0].getDate()}</span><span>今日</span></div>
-  <h2 class="h">ブックマーク <small class="num">${flags.length}</small></h2>
-  ${flags.length ? `<button class="btn" data-act="refs" data-v="${esc(flags.join(","))}" data-title="ブックマーク">ブックマークをまとめて解く</button><ul class="flags">${flags.map(id => `<li><button data-act="refs" data-v="${esc(id)}" data-title="ブックマーク">${flagLabel(id)}</button></li>`).join("")}</ul>` : `<p class="empty">問題の画面の ☆ を押すと、ここに集まります。</p>`}
+  <h2 class="h">要復習（ふせん） <small class="num">${flags.length}</small></h2>
+  ${flags.length ? `<button class="btn" data-act="refs" data-v="${esc(flags.join(","))}" data-title="要復習（ふせん）">ふせんをまとめて解く</button><ul class="flags">${flags.map(id => `<li><button data-act="refs" data-v="${esc(id)}" data-title="要復習（ふせん）">${flagLabel(id)}</button></li>`).join("")}</ul>` : `<p class="empty">問題の画面の ☆ を押すと、ここに集まります。</p>`}
   <h2 class="h">設定</h2>
-  <div class="setting"><span>受けるパート</span><div class="chips">${["A", "B", "C"].map(pt => `<button class="chip" data-act="part" data-v="${pt}" aria-pressed="${myParts().includes(pt)}">パート${pt}</button>`).join("")}</div></div>
+  <div class="setting"><span>試験日</span><div class="exam-editor-row"><input id="set-exam-date" class="select" type="date" value="${esc(sum.examDate)}" min="2025-01-01" max="2099-12-31"><button class="btn small primary" data-act="saveExamDate" data-src="set-exam-date">保存</button>${isDefaultDate ? "" : `<button class="btn small" data-act="resetExamDate">第39回に戻す</button>`}</div></div>
+  <p class="fine">設定した試験日（現在: ${esc(formatExamDateJa(sum.examDate))}・残り${Math.max(0, sum.daysLeft)}日）はこの端末に保存され、記録の控え（JSON）にも含まれます。</p>
+  <div class="setting"><span>受けるパート</span><div class="chips">${["A", "B", "C"].map(pt => `<button class="chip" data-act="part" data-v="${pt}" aria-pressed="${mp.includes(pt)}">パート${pt}</button>`).join("")}</div></div>
   <p class="fine">去年までにパート合格した人は、受けるパートだけを選ぶと、演習・ノルマ・模試がそのパートだけになります。</p>
   <div class="setting"><span>文字の大きさ</span><div class="seg">${["小", "中", "大", "特大"].map((l, i) => `<button data-act="font" data-v="${i}" aria-selected="${(p.settings.font ?? 1) === i}">${l}</button>`).join("")}</div></div>
   <div class="setting"><span>画面の明るさ</span><div class="seg">${LOOKS.map(([v, l]) => `<button data-act="look" data-v="${v}" aria-selected="${look === v}">${l}</button>`).join("")}</div></div>
   <p class="fine">「自動」は、スマホやパソコンのダークモードの設定に合わせます。選んだ明るさは、この端末だけに覚えます。</p>
-  <div class="setting"><span>1日の目標</span><div class="seg"><button data-act="goalMode" data-v="auto" aria-selected="${!g.manual}">自動 ${g.auto}問</button><button data-act="goalMode" data-v="manual" aria-selected="${g.manual}">自分で決める</button></div></div>
-  ${g.manual ? `<div class="setting"><span></span><div class="stepper"><button data-act="goal" data-v="-5" aria-label="目標を5問減らす">−</button><b class="num">${p.settings.goal || 20}問</b><button data-act="goal" data-v="5" aria-label="目標を5問増やす">＋</button></div></div>` : ""}
+  <div class="setting"><span>1日の目標</span><div class="seg"><button data-act="goalMode" data-v="auto" aria-selected="${!sum.manual}">自動 ${sum.autoDaily}問</button><button data-act="goalMode" data-v="manual" aria-selected="${sum.manual}">自分で決める</button></div></div>
+  ${sum.manual ? `<div class="setting"><span></span><div class="stepper"><button data-act="goal" data-v="-5" aria-label="目標を5問減らす">−</button><b class="num">${p.settings.goal || 20}問</b><button data-act="goal" data-v="5" aria-label="目標を5問増やす">＋</button></div></div>` : ""}
   <h2 class="h">記録の書き出し（控え）</h2>
   <p class="fine">今の記録を文字にして、コピーしてメモなどに残せます。読み込む機能はありません（スマホとPCの記録は、同じアカウントで開けば合わさります）。</p>
   <div class="io">
@@ -2327,7 +2716,7 @@ function viewSession(s) {
   const head = `<header class="sbar">
     <button class="iconbtn" data-act="close" aria-label="やめる（ここまでの記録は残ります）">${svg('<path d="M6 6l12 12M18 6 6 18"/>')}</button>
     <div class="sprog"><span class="stitle">${esc(s.title)}</span><span class="num">${s.i + 1} / ${s.items.length}</span>${timer}<span class="track"><span style="width:${(s.i + 1) / s.items.length * 100}%"></span></span></div>
-    <button class="iconbtn star ${e?.flag ? "on" : ""}" data-act="flag" aria-pressed="${!!e?.flag}" aria-label="ブックマーク">${svg('<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>')}</button>
+    <button class="iconbtn star ${e?.flag ? "on" : ""}" data-act="flag" aria-pressed="${!!e?.flag}" aria-label="ブックマーク（要復習ふせん）" title="要復習（ふせん）">${svg('<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>')}</button>
   </header>`;
   if (it.t === "g") return head + viewGItem(s, it);
   const body = it.t === "ox" ? viewOxItem(s, it) : viewQ(s, it);
@@ -2510,11 +2899,36 @@ function viewResult(s) {
       ${blank.length ? `<p class="fine">答えなかった問題 ${blank.length}問は0点として数えました。</p>` : ""}
     </div>`;
   }
+  // 復習完了時のおすすめまとめ表（今回間違えた問題に関係する表を優先し、無ければ全体の最弱点単元の表）
+  let recNote = null, recThemeId = "", recThemeName = "";
+  const noteCount = new Map();
+  for (const id of wrongIds) {
+    for (const nr of S.noteRef[id] || []) {
+      const k = `${nr.subj}:${nr.id}`;
+      const curN = noteCount.get(k) || { ...nr, hits: 0, qid: id };
+      curN.hits++; noteCount.set(k, curN);
+    }
+  }
+  if (noteCount.size) {
+    recNote = [...noteCount.values()].sort((a, b) => b.hits - a.hits)[0];
+    recThemeId = (S.tags[recNote.qid] || [])[0] || "";
+    recThemeName = S.themeById[recThemeId]?.name || recNote.title;
+  } else if (S.past && Object.keys(S.themes).length) {
+    const topW = extractWeaknesses(S.prog, S.past.questions, S.themes, S.tags, S.notes, myParts(), 1).items[0];
+    if (topW?.note) { recNote = topW.note; recThemeId = topW.themeId; recThemeName = topW.themeName; }
+  }
+  const sum = studySummary(S.prog, S.past?.questions || [], now(), myParts());
+  const rate = s.items.length ? right / s.items.length : 0;
   return `<header class="sbar"><span></span><div class="sprog"><b>おつかれさまでした</b></div><span></span></header>
   <div class="sbody">
-    ${examBlock || `<div class="exam-result"><p class="label">${esc(s.title)}</p><p class="big num">${right}<small> / ${s.items.length}問 正解</small></p></div>`}
-    ${!s.lost && wrongIds.length + blank.length ? `<button class="btn primary" data-act="retryWrong" data-v="${esc([...wrongIds, ...blank].join(","))}">まちがえた${wrongIds.length + blank.length}問を解説つきで解き直す</button>` : ""}
-    <button class="btn" data-act="again">同じ問題をもう一度</button>
+    ${examBlock || `<div class="exam-result"><p class="label">${esc(s.title)}</p><p class="big num">${right}<small> / ${s.items.length}問 正解（${pct(rate)}）</small></p><p class="fine">今日の進捗: ${sum.todayDone} / ${sum.dailyTarget}問（残り${Math.max(0, sum.daysLeft)}日）</p></div>`}
+    <section class="card next-actions">
+      <h2 class="card-h">次のおすすめ行動</h2>
+      ${!s.lost && wrongIds.length + blank.length ? `<button class="btn primary" data-act="retryWrong" data-v="${esc([...wrongIds, ...blank].join(","))}">まちがえた${wrongIds.length + blank.length}問を解説つきで解き直す</button>` : ""}
+      ${recNote ? `<button class="btn ${wrongIds.length + blank.length ? "" : "primary"}" data-act="resultOpenNote" data-subj="${esc(recNote.subj)}" data-v="${esc(recNote.id)}" data-theme="${esc(recThemeId)}">弱点のまとめ表を見る<small class="btn-sub">${esc(recNote.title)}（${esc(SUBJ[recNote.subj]?.name || "")}）</small></button>` : ""}
+      ${S.past ? `<button class="btn" data-act="nextFocusReview" data-n="10">次の10問へ<small class="btn-sub">今日の集中復習を続けて行う</small></button>` : ""}
+      <button class="btn small" data-act="again">同じ問題をもう一度</button>
+    </section>
   </div>
   <footer class="sfoot"><button class="btn primary next" data-act="close">${S.stack.length > 1 ? "もとの画面にもどる" : "ホームへ"}</button></footer>`;
 }
@@ -2817,9 +3231,73 @@ const A = {
   bkRollback: () => { const t = lsGet(LS.backupPrev); const r0 = t == null ? { ok: false } : parseBackupText(typeof t === "string" ? t : JSON.stringify(t)); const r = !r0.ok && t != null && r0.why === "記録が入っていません" ? { ok: true, progress: emptyProgress() } : r0; if (!r.ok) { toast("戻せる控えがありません"); return; }
     if (!restoreProgress(r.progress, "over", false)) { toast("戻せませんでした"); return; }
     lsSet(LS.backupPrev, null); S.bkMsg = "読み込む前の記録に戻しました"; render(); },
-  tab: d => { const same = S.tab === d.v; S.tab = d.v; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } histNav("tab"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
+  tab: d => { const same = S.tab === d.v; S.tab = d.v; S.noteReturn = null; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } histNav("tab"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
   solveView: d => { S.solveView = d.v; saveUi(); histNav("replace"); render(); },
   goWrong: () => { S.tab = "solve"; S.solveView = "wrong"; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  goReview: () => { S.tab = "solve"; S.solveView = "wrong"; saveUi(); histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  toggleExamEdit: () => { S.examEditOpen = !S.examEditOpen; render(); },
+  saveExamDate: d => {
+    const val = document.getElementById(d.src)?.value || "";
+    if (!examDateOk(val)) { toast("正しい日付（YYYY-MM-DD）を選んでください"); return; }
+    setSettings({ examDate: val }); S.examEditOpen = false; toast(`試験日を ${formatExamDateJa(val)} に設定しました`); render();
+  },
+  resetExamDate: () => { setSettings({ examDate: DEFAULT_EXAM_DATE }); S.examEditOpen = false; toast("試験日を第39回（2027年1月31日）に戻しました"); render(); },
+  focusReview: d => {
+    if (!S.past) return;
+    const n = +d.n || 10, r = buildFocusedReview(S.prog, S.past.questions, n, now(), myParts());
+    startSession(`今日の集中復習 ${r.ids.length}問`, asItems(r.ids));
+  },
+  nextFocusReview: d => {
+    if (!S.past) return;
+    const n = +d.n || 10, r = buildFocusedReview(S.prog, S.past.questions, n, now(), myParts());
+    startSession(`今日の集中復習 ${r.ids.length}問`, asItems(r.ids));
+  },
+  wrongOnlyReview: () => {
+    if (!S.past) return;
+    const ids = wrongOnlyIds(S.prog, S.past.questions, myParts());
+    if (!ids.length) { toast("間違えた問題はありません"); return; }
+    startSession(`間違えた問題だけ ${ids.length}問`, asItems(ids));
+  },
+  flagOnlyReview: () => {
+    if (!S.past) return;
+    const ids = flaggedReviewIds(S.prog, S.past.questions, myParts());
+    if (!ids.length) { toast("要復習（ふせん）の問題はありません"); return; }
+    startSession(`要復習（ふせん）だけ ${ids.length}問`, asItems(ids));
+  },
+  goWeakness: () => {
+    S.tab = "stats"; histNav("push"); document.getElementById("main").innerHTML = ""; render();
+    requestAnimationFrame(() => document.getElementById("weakness-section")?.scrollIntoView({ block: "start" }));
+  },
+  weakRetry: d => {
+    const th = S.themeById[d.v], qids = (S.themeQs[d.v] || []).slice();
+    if (!qids.length) { toast("この単元の問題が見つかりませんでした"); return; }
+    const ordered = qids.sort((a, b) => {
+      const ea = S.prog.q[a], eb = S.prog.q[b];
+      const pa = isWrong(ea) ? 0 : (ea?.flag || ea?.u === 1) ? 1 : !(ea?.n > 0) ? 2 : 3;
+      const pb = isWrong(eb) ? 0 : (eb?.flag || eb?.u === 1) ? 1 : !(eb?.n > 0) ? 2 : 3;
+      return pa - pb || (S.qById[b]?.exam || 0) - (S.qById[a]?.exam || 0);
+    });
+    startSession(`弱点復習: ${th?.name || ""}`, asItems(ordered));
+  },
+  weakNote: d => {
+    const th = S.themeById[d.theme];
+    S.noteReturn = { from: d.from || "stats", themeId: d.theme || "", themeName: th?.name || "", subj: d.subj, cardId: d.v };
+    S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0;
+    histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f");
+  },
+  resultOpenNote: d => {
+    const th = S.themeById[d.theme];
+    if (S.stack.length) closeTop();
+    S.noteReturn = { from: "result", themeId: d.theme || "", themeName: th?.name || "", subj: d.subj, cardId: d.v };
+    S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0;
+    histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f");
+  },
+  returnFromNote: () => {
+    const ret = S.noteReturn; S.noteReturn = null;
+    if (ret?.from === "home") { S.tab = "home"; histNav("push"); document.getElementById("main").innerHTML = ""; render(); requestAnimationFrame(() => document.getElementById("home-weakness")?.scrollIntoView({ block: "start" })); return; }
+    if (ret?.from === "result") { A.goReview(); return; }
+    A.goWeakness();
+  },
   quick: d => quick(+d.v),
   hubMode: d => { S.v2ui = cleanV2Ui({ hub: d.v }); lsSet(LS.v2ui, S.v2ui); render(); },
   quickShort: d => { const ids = shortPastIds(S.past?.questions || [], myParts()); startSession(`短文過去問 ${+d.n || 5}問`, asItems(pick(S.prog, ids, ids, +d.n || 5, now()))); },
@@ -2839,7 +3317,12 @@ const A = {
   readNext: d => { edit(m => setNoteRead(m, d.v, true, now(), S.prog.read?.[d.v]?.at)); const x = findNextUnreadNote(orderedNoteCards(S.notes, myParts()), S.prog.read || {}, S.noteSubj, d.v); if (!x) { toast("まとめ表はすべて読みました"); render(); return; } S.noteSubj = x.subj; S.noteCard = x.card.id; histNav("replace"); render(); window.scrollTo(0, 0); },
   goMock: () => { S.tab = "solve"; S.solveView = "mock"; saveUi(); histNav("push"); render(); window.scrollTo(0, 0); },
   nextUnreadNote: () => { const x = findNextUnreadNote(orderedNoteCards(S.notes, myParts()), S.prog.read || {}, S.noteSubj, S.noteCard); if (!x) { toast("まとめ表はすべて読みました"); return; } S.tab = "notes"; S.noteSubj = x.subj; S.noteCard = x.card.id; histNav("push"); render(); window.scrollTo(0, 0); },
-  quota: () => { const g = dailyGoal(S.prog, myIds(), now()), today = S.prog.days[dayKey(now())] || 0; quick(today >= g.goal ? 10 : Math.min(20, g.goal - today)); },
+  quota: () => {
+    const qs = S.past?.questions || [], sum = studySummary(S.prog, qs, now(), myParts());
+    const n = sum.todayDone >= sum.dailyTarget ? 10 : Math.min(20, Math.max(5, sum.dailyTarget - sum.todayDone));
+    const r = buildFocusedReview(S.prog, qs, n, now(), myParts());
+    startSession(`今日の目安 ${r.ids.length}問`, asItems(r.ids));
+  },
   review: () => {
     const ids = pick(S.prog, myIds(), [], 9999, now());
     startSession(`今日の復習 ${ids.length}問`, asItems(ids));
@@ -2885,10 +3368,10 @@ const A = {
     startSession(`一問一答 ${SUBJ[d.v].name}`, asItems(pick(S.prog, ids, ids, 20, now())));
   },
   refs: d => startSession(d.title || "過去問", asItems(d.v.split(",")), { nested: !!d.nested || S.stack.length > 0 }),
-  noteSubj: d => { S.noteSubj = d.v; S.noteCard = null; S.listY = 0; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteSubj: d => { S.noteReturn = null; S.noteSubj = d.v; S.noteCard = null; S.listY = 0; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
   noteCard: d => { const fromList = !S.noteCard; if (fromList) S.listY = window.scrollY; S.noteCard = d.v; histNav(fromList ? "push" : "replace"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  openNote: d => { S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0; histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  noteBack: () => { const toList = !!S.noteCard; if (toList) S.noteCard = null; else S.noteSubj = null; histNav("back"); render(); if (toList) window.scrollTo(0, S.listY || 0); enter(document.getElementById("main"), "pg-b"); },
+  openNote: d => { S.noteReturn = null; S.tab = "notes"; S.noteSubj = d.subj; S.noteCard = d.v; S.listY = 0; histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  noteBack: () => { S.noteReturn = null; const toList = !!S.noteCard; if (toList) S.noteCard = null; else S.noteSubj = null; histNav("back"); render(); if (toList) window.scrollTo(0, S.listY || 0); enter(document.getElementById("main"), "pg-b"); },
   peek: d => { S.peek = { subj: d.subj, id: d.v }; S.peekScroll = document.getElementById("solve").scrollTop; histNav("push"); render(); scrollSolveTop(); enter(document.getElementById("solve"), "pg-f"); },
   peekBack: () => { S.peek = null; histNav("back"); render(); document.getElementById("solve").scrollTop = S.peekScroll || 0; enter(document.getElementById("solve"), "pg-b"); },
   hide: d => { S.hide = d.v === "1"; S.shown = {}; saveUi(); render(); },
@@ -2974,6 +3457,8 @@ function restoreProgress(imp, mode, keepPrevious) {
       for (const [k, v] of Object.entries(imp.days)) if (v > (cur.days[k] || 0)) d.days[k] = v - (cur.days[k] || 0);
       for (const k of ["memos", "read"]) for (const [id, v] of Object.entries(imp[k] || {})) if (!cur[k][id] || v.at > cur[k][id].at) d[k][id] = v;
       if (imp.eh) d.eh = imp.eh.filter(e => !cur.eh?.some(a => a.sid === e.sid));
+      if ((imp.settings?.at || 0) > (cur.settings?.at || 0)) d.settings = { ...cur.settings, ...imp.settings };
+      else if (!cur.settings?.examDate && examDateOk(imp.settings?.examDate)) d.settings = { ...cur.settings, examDate: imp.settings.examDate, at: Math.max(t, (cur.settings?.at || 0) + 1) };
     }, t);
   }
   if (!lsSet(S.key, next)) return false;
