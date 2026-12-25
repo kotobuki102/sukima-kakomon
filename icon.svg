@@ -1,6 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="すきま過去問">
-<rect width="100" height="100" rx="18" fill="#DE6E08"/>
-<path d="M16 20h32v52H16zM52 20h32v52H52z" fill="#fff"/>
-<path d="M22 24h22v42H22zM56 24h22v42H56z" fill="#DE6E08"/>
-<path d="M33 45l13 13 24-26" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="すきま過去問">
+ <defs>
+  <linearGradient id="blue" x2=".32" y2="1"><stop stop-color="#56C6FF"/><stop offset=".58" stop-color="#2878F7"/><stop offset="1" stop-color="#214BDD"/></linearGradient>
+  <linearGradient id="paper" x2="0" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#DCEDFF"/></linearGradient>
+ </defs>
+ <rect width="512" height="512" rx="114" fill="url(#blue)"/>
+ <path d="M93 177Q181 155 256 196Q331 155 419 177V380Q338 359 256 402Q174 359 93 380Z" fill="#123DAC" opacity=".42"/>
+ <path d="M90 161Q170 142 248 186V382Q178 344 90 361ZM422 161Q342 142 264 186V382Q334 344 422 361Z" fill="#A8DFFF"/>
+ <path d="M114 127Q195 119 256 162Q317 119 398 127V330Q318 324 256 366Q194 324 114 330Z" fill="url(#paper)"/>
+ <path d="M256 162V366" stroke="#A8CFFF" stroke-width="6"/>
+ <path d="M183 232L235 281L331 182" fill="none" stroke="#2164E8" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
