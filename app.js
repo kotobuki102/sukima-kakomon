@@ -509,13 +509,41 @@ export function buildFocusedReview(p, questions, n = 10, now = Date.now(), parts
   return { ids: out, counts, pool: { wrong: wrongPool.length, review: reviewPool.length, fresh: freshPool.length } };
 }
 
-// 単元（テーマ）に対応するまとめ表カードを refs 重複度から特定（該当がなければ同科目の先頭カード）
+// 共通の過去問がない単元は、他科目を含む関連表に案内する。
+const THEME_NOTE_MAP = {
+  "kihon-shikaku": "n-kihon-02",
+  "kihon-kousoku": "n-shogai-12",
+  "kihon-songen": "n-kihon-03",
+  "kihon-reha": "n-shogai-11",
+  "kihon-kosei": "n-kihon-04",
+  "kihon-kazoku": "n-comm-07",
+  "shakai-rekishi": "n-songen-01",
+  "shakai-hojin": "n-shakai-12",
+  "shakai-selfhelp": "n-sogo-05",
+  "shakai-kyoseigata": "n-sogo-05",
+  "seikatsu-recreation": "n-kihon-04",
+  "kokoro-temp": "n-kokoro-03",
+  "kokoro-metab": "n-hattatsu-11",
+  "kokoro-bone": "n-hattatsu-11",
+  "kokoro-will": "n-seikatsu-12",
+  "ninchi-ftd": "n-ninchi-01",
+  "ninchi-young": "n-ninchi-11",
+  "ninchi-decide": "n-songen-05",
+  "ninchi-family": "n-comm-07",
+  "shogai-kazoku": "n-comm-07",
+  "katei-ishi": "n-songen-05",
+  "sogo-kansen": "n-kihon-07",
+  "sogo-kyukyu": "n-hattatsu-11",
+};
+
 export function findNoteForTheme(themeId, subj, themeQs, notesMap) {
   const qids = themeQs?.[themeId] || [];
   const qSet = new Set(qids);
-  let best = null;
+  const relatedId = THEME_NOTE_MAP[themeId];
+  let best = null, related = null;
   for (const [s, nt] of Object.entries(notesMap || {})) {
     for (const c of nt?.cards || []) {
+      if (c.id === relatedId) related = { subj: s, id: c.id, title: c.title, hits: 0 };
       let hits = 0;
       for (const r of c.refs || []) if (qSet.has(r)) hits++;
       if (!hits) continue;
@@ -526,8 +554,7 @@ export function findNoteForTheme(themeId, subj, themeQs, notesMap) {
     }
   }
   if (best) return { subj: best.subj, id: best.id, title: best.title, hits: best.hits };
-  const fallback = notesMap?.[subj]?.cards?.[0];
-  return fallback ? { subj, id: fallback.id, title: fallback.title, hits: 0 } : null;
+  return related;
 }
 
 // 弱点単元の自動抽出（履歴が少ない時は重要頻出単元を案内）
