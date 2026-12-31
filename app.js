@@ -517,11 +517,7 @@ const THEME_NOTE_MAP = {
   "kihon-reha": "n-shogai-11",
   "kihon-kosei": "n-kihon-04",
   "kihon-kazoku": "n-comm-07",
-  "shakai-rekishi": "n-songen-01",
-  "shakai-hojin": "n-shakai-12",
   "shakai-selfhelp": "n-sogo-05",
-  "shakai-kyoseigata": "n-sogo-05",
-  "seikatsu-recreation": "n-kihon-04",
   "kokoro-temp": "n-kokoro-03",
   "kokoro-metab": "n-hattatsu-11",
   "kokoro-bone": "n-hattatsu-11",
@@ -533,7 +529,6 @@ const THEME_NOTE_MAP = {
   "shogai-kazoku": "n-comm-07",
   "katei-ishi": "n-songen-05",
   "sogo-kansen": "n-kihon-07",
-  "sogo-kyukyu": "n-hattatsu-11",
 };
 
 export function findNoteForTheme(themeId, subj, themeQs, notesMap) {
@@ -830,7 +825,22 @@ export function cleanPast(raw) {
 const strArr = a => Array.isArray(a) && a.every(x => typeof x === "string");
 const refsOf = r => Array.isArray(r) ? r.filter(idOkPublic) : [];
 export const cleanOx = list => (Array.isArray(list) ? list : []).filter(o => o && idOkPublic(o.id) && typeof o.q === "string" && typeof o.a === "boolean")
-  .map(o => ({ ...o, refs: refsOf(o.refs), exp: typeof o.exp === "string" ? o.exp : "", tag: typeof o.tag === "string" ? o.tag : "" }));
+  .map(o => ({ ...o, refs: refsOf(o.refs), exp: str(o.exp), tip: str(o.tip).trim(), tag: str(o.tag) }));
+// 一問一答の出題の条件。おすすめ（smart）は全部を渡し、pick が復習の時期・苦手・未解答の順に選ぶ
+export const OX_STATES = [["smart", "おすすめ"], ["new", "未解答のみ"], ["weak", "間違えた・自信なし"], ["hot", "頻出（過去2回以上）"], ["all", "すべて"]];
+export const oxFilter = (p, list, state) => list.filter(o => {
+  const e = p.q?.[o.id];
+  return state === "new" ? !(e?.n > 0) : state === "weak" ? isWrong(e) || e?.u === 1 : state === "hot" ? o.refs.length > 1 : true;
+}).map(o => o.id);
+// 一問一答に関係するまとめ表と用語。元の過去問（refs）を多く共有する物から。用語は、問題文や解説に出てくる物を先にする
+export function oxRelated(o, noteRef, gRef, gById, nNote = 3, nTerm = 4) {
+  const notes = new Map(), terms = new Map(), text = `${o.q} ${o.exp}`;
+  for (const q of new Set(o.refs)) {
+    for (const n of noteRef[q] || []) { const k = `${n.subj}:${n.id}`, x = notes.get(k) || { ...n, qid: q, hits: 0 }; x.hits++; notes.set(k, x); }
+    for (const id of new Set(gRef[q] || [])) if (gById[id]) terms.set(id, (terms.get(id) ?? (text.includes(gById[id].term) ? 100 : 0)) + 1);
+  }
+  return { notes: [...notes.values()].sort((a, b) => b.hits - a.hits).slice(0, nNote), terms: [...terms].sort((a, b) => b[1] - a[1]).slice(0, nTerm).map(([id]) => gById[id]) };
+}
 // subj は読み込み元の科目（ファイルの中の科目IDが欠けていても止まらない）
 export const cleanNotes = (n, subj) => !n || !Array.isArray(n.cards) ? null : { ...n, subj: subj ?? n.subj, cards: n.cards.filter(c => c && idOkPublic(c.id) && typeof c.title === "string"
   && strArr(c.head) && c.head.length && Array.isArray(c.rows) && c.rows.every(strArr))
@@ -1418,13 +1428,75 @@ export async function askAI(sample, turns, { onText, signal } = {}) {
 // ===================== ここから画面 =====================
 
 // 途中答案は答案IDごと（v3 のキー）。v2 のキー（1つだけ）は、操作できるタブが開いた時に1回だけ移す
-const LS = { backupPrev: "kaigo-backup-prev-v1", sess: "kaigo-sess-v3", sessOld: "kaigo-session-v2", exDone: "kaigo-exdone-v1", ui: "kaigo-ui-v1", v2ui: "kaigo-v2-ui-v1", look: "kaigo-look-v1", srcs: uid => `kaigo-srcs-v2:${uid}` };
+const LS = { backupPrev: "kaigo-backup-prev-v1", sess: "kaigo-sess-v3", sessOld: "kaigo-session-v2", exDone: "kaigo-exdone-v1", ui: "kaigo-ui-v1", v2ui: "kaigo-v2-ui-v1", look: "kaigo-look-v1", elim: "kaigo-elim-v1", srcs: uid => `kaigo-srcs-v2:${uid}` };
 const lsGet = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 // 書けたかどうかを返す（容量超過などを黙って捨てない）
 const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 const objOf = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 const sessMap = () => objOf(lsGet(LS.sess));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// 日本語を意味のまとまりで折り返すための切れ目。辞書は使わず、文字の種類だけで決める（ブラウザごとの差を出さない）
+const HIRA = "\\u3041-\\u3096", KANJI = "\\u4e00-\\u9fff々", KATA = "\\u30a1-\\u30faー", re = (s, f) => new RegExp(s, f);
+const JA_STOP = re(`[、。，．]$`), JA_TAIL = re(`[${HIRA}）」』】]$`), JA_HEAD = re(`^[${KANJI}${KATA}A-Za-zＡ-Ｚａ-ｚ0-9０-９]`), JA_OPEN = /^[（「『【]/, JA_OPENED = /[（「『【\s]$/, JA_CLOSE = /^[、。，．）」』】ー\s]/;
+const JA_STEM = re(`[${KANJI}][きしちみりいぎじびけせねめれえげべっ]$`), JA_PRE = re(`(^|[^${HIRA}]|[のにをはがでとやも])[おご]$`); // 受け｜止め を作らない、の｜ご家族 にする
+const JA_IN = re(`([${HIRA}${KANJI}][ばをはが]|(?:とき|よう|こと|ため)に)(?=[${HIRA}]{2})(?![っゃゅょ])`, "g"), JA_MIX = re(`([${KATA}]{2})(?=[${KANJI}]{2})|([${KANJI}]{2})(?=[${KATA}]{2})`, "g");
+let jaWords; // 漢字だけが長く続く複合語（11字以上）の中は、ブラウザの単語分けも使う。無ければ使わない
+const JA_KK = re(`[${KANJI}]{2}$`), JA_KH = re(`^[${KANJI}]{2}`);
+const longSplit = c => jaLen(c) < 11 ? [c] : wordSplit(c, (l, w, head) => JA_KK.test(head) && JA_KH.test(w));
+export function phrases(text) {
+  const out = [];
+  let cur = "";
+  for (const ch of String(text ?? "")) {
+    if (cur && !JA_OPENED.test(cur) && !JA_CLOSE.test(ch) && (JA_STOP.test(cur) || JA_OPEN.test(ch) || (JA_TAIL.test(cur) && JA_HEAD.test(ch) && !JA_STEM.test(cur)))) {
+      const cut = JA_PRE.test(cur) && !JA_OPEN.test(ch) ? cur.length - 1 : cur.length;
+      if (cut) { out.push(cur.slice(0, cut)); cur = cur.slice(cut); }
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out.flatMap(c => c.length > 8 ? c.replace(JA_IN, "$1\0").replace(JA_MIX, "$&\0").split("\0") : [c]).flatMap(longSplit);
+}
+// ブラウザは閉じ括弧や％の後と、数の範囲の～では折ってしまうので、（ケアマネジャー）｜の のように助詞だけが次の行へ落ちないよう、そこだけ分けない
+// HDS-R のような短い符号と、1：2 のような比も分けない
+const NB = /[）」』】％℃][^\s、。，．（「『【）」』】&;]{1,4}(?=[、。，．]|$)|[\d０-９.．]+[％℃]?～[\d０-９.．]+[％℃]?|～[ぁ-ん]{1,3}|(?<![A-Za-z0-9])[A-Za-z0-9]{1,6}-[A-Za-z0-9]{1,4}(?![A-Za-z0-9])|[\d０-９]+(?:[：／－-][\d０-９]+)+/g;
+const nb = p => esc(p).replace(NB, '<span class="nb">$&</span>'), jaLen = s => [...s].length;
+// 記号の後の切れ目。ブラウザは記号の後ならどこでも折るので、記号の入ったまとまりは短くても .lw で包み、1行に入る時は丸ごと次の行へ送る
+const JA_SYM = re(`(?:[・→]|(?<![\\d０-９])[：／－])(?=[^\\s、。，．）」』】])|-(?=[A-Za-z]{5}|[${KATA}]{3})`, "g");
+// 1行に入らない長い英語（病名）は、語の成り立ちの切れ目で分ける
+const EN_CUT = /[A-Za-z]{4}(?=(?:erol|itis|emia|osis|pathy|trophy|phrenia|cephalus|tension|struction|pression|benzene|roidism|cerebellar|vascular|dibular|temporal|neration|culosis)(?![a-z]))/g;
+// 8字を超えるまとまりの中の、次に自然な切れ目。.lw で包み、まとまりが1行に入らない時だけ使う。上から順に、まだ8字を超える所だけを分ける
+const JA_FINER = [
+  `）(?=[${HIRA}]{3})|(?!^)(?=しなくても|かどうか|かもしれ|はっきり|ですね|かかわり)|か(?=しない)|べき(?=である)|[${KANJI}${KATA}\\d％](?=である|でしょう)|[${HIRA}](?=あります)|\\d[人名歳回個件度分](?=[${KANJI}])(?!.[以間目程未前後])|[${KANJI}]{3}(?=\\d+[人名歳回個件])|\\d(?=[${KATA}]{4})|(?:以[上下]|未満|程度)(?=[でお置に])`,
+  `[るたいなのうくすつむ](?=ため|もの|こと|ところ|とき|おそれ|うえで|まま|きっかけ|しぐさ|ふらつき|めまい|ほう|つらさ|くつろぎ)|[るたいなうくすつむ](?=よう[にでなとだ])`,
+  `[${KATA}${KANJI}」』）][をがは](?=[${HIRA}]{2})|[${KATA}${KANJI}${HIRA}」』）]に(?=な[っらりるくい]|い[るたてら]|す[るぐ]|まとめ|つなが|わかる|だる|つけ|うが)|[${KATA}${KANJI}]で(?=でき|すく|のんびり|いっぱい)|[${HIRA}][をがは](?=[${HIRA}]{3})|も(?=わから|うれしい|すっきり|いなく|でき)|とても|と(?=つぶや|いわれ|とらえ|おびえ|かかわ|いい|いけ)|じっと|ら(?=どう|だめ)|以上(?=\\d)|く(?=でき|なる|なっ|なか|いか|とれ)|か(?=わから)`,
+  `[てで](?=しま[いうっ]|もら[いうえっ]|くださ|おく|おい|あげ|くれ|み[てたま]|ほしい|よい|よか|い[るた][のかな]|いきま|いい|いな|いませ|いまし|きた|とらえ)|[うた](?=ので[、，])|の(?=です|でしょう)|(?:[${KANJI}つ]|こと)(?=として|とされ)|[うる]と(?=して)|し(?=思)|から(?=す)|[${KATA}]{4}(?=など|によ[るっ]|におい|におけ|として|である|では|には)|(?![おご])[${HIRA}](?=[${KANJI}${KATA}]{2})`,
+  `[${KATA}]{2}(?=ヘル[パプ]|ホーム(?!クラ)|サービス|ステイ|ペーパー|リズム|シンドローム|タイプ|ケア|インクル|アップ|スタンド|ストア|ドア|コーチ|ベンゼン|ベルガー|[${KANJI}]{2}|[車説後前間])`,
+].map(s => re(s, "g")), JA_K = re(`^[${KATA}]+$`), JA_TOP = re(`^[${KANJI}${KATA}]{2}`), JA_END = re(`[${KANJI}${KATA}]{2}$`);
+const JA_PART = /^(?:て|で|に|と|が|は|も|の|や|から|ので|たら|ても|でも)$/, JA_LAST = re(`^(?!す[ねよ]|しょ|[はもがをのにとでかねよれらりるっん]|あ[るっり]|から|ので|です)[${HIRA}${KANJI}]`);
+const JA_SHON = re(`^[「（]?[${KATA}]{5,}ー(?=ション)`); // コミュニケー｜ション。特大の字で×の列を出した時だけ使う
+const cutLong = (a, f) => a.flatMap(c => jaLen(c) > 8 ? f(c) : [c]);
+function finer(p) {
+  let a = p.replace(JA_SYM, "$&\0").split("\0");
+  for (const r of JA_FINER) a = cutLong(a, c => c.replace(r, "$&\0").split("\0"));
+  // それでも長い所は単語分けを使う。漢字やカタカナの語の間、次に助詞の後
+  a = cutLong(a, c => wordSplit(c, (l, w, head) => JA_END.test(head) && JA_TOP.test(w) && (!JA_K.test(l) || !JA_K.test(w) || (l.length > 1 && w.length > 2 && l.length + w.length > 6))));
+  a = cutLong(a, c => wordSplit(c, (l, w, head, rest) => head.length > 2 && rest > 2 && JA_PART.test(l) && JA_LAST.test(w)));
+  a = cutLong(a, c => c.replace(JA_SHON, "$&\0").replace(EN_CUT, "$&\0").split("\0"));
+  return a.reduce((o, c) => (o.length && /^[ーぁぃぅぇぉっゃゅょァィゥェォッャュョ]/.test(c) ? (o[o.length - 1] += c) : o.push(c), o), []); // つなが｜って のように、小さい字を行の頭に置かない
+}
+function wordSplit(c, at) {
+  jaWords ??= globalThis.Intl?.Segmenter ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  const out = [""];
+  let prev = "";
+  for (const { segment: w, index } of jaWords ? jaWords.segment(c) : [{ segment: c }]) {
+    if (prev && at(prev, w, out[out.length - 1], c.length - index)) out.push(w); else out[out.length - 1] += w;
+    prev = w;
+  }
+  return out;
+}
+const chunk = w => jaLen(w) > 8 || w.search(JA_SYM) >= 0 ? `<span class="lw">${finer(w).map(nb).join("<wbr>")}</span>` : nb(w);
+const wbr = t => phrases(t).map(p => p.split(/(\s+)/).map(w => /\S/.test(w) ? chunk(w) : w).join("")).join("<wbr>");
+export const ja = t => `<span class="ja">${wbr(t)}</span>`; // 包む要素が別にある所は、それに .ja を付けて wbr だけを使う
 const pct = r => r == null ? "—" : Math.round(r * 100) + "%";
 const tone = r => r == null ? "none" : r >= 0.6 ? "good" : r >= 0.4 ? "warn" : "bad";
 
@@ -1435,7 +1507,7 @@ const S = {
   prog: emptyProgress(), mine: emptyProgress(), loc: emptyLoc(null), srcs: {}, mode: "pending", uid: null, key: PRE_KEY, dev: null, localOk: true, preHeld: false, genSeen: null, sessOk: true, draft: null, loaded: {}, stack: [], order: "seq", pastView: "exam", openExam: null, openSubj: null, openMock: null, themeSubj: "",
   oxSubj: null, noteSubj: null, noteCard: null, hide: true, shown: {}, whyOpen: {}, confirmReset: false, peek: null,
   exportText: "", msg: "", sync: "local", query: "", dailyOpen: false, ai: null, fresh: null,
-  examEditOpen: false, noteReturn: null,
+  examEditOpen: false, noteReturn: null, elimCol: false, oxState: "smart", oxN: 20, oxLast: null, wrongT: "all",
 };
 
 const BASE = globalThis.location?.hash === "#fixture" ? "fixture/" : "data/"; // #fixture は確かめ用の仮データ（公開では使わない）
@@ -1451,7 +1523,7 @@ export async function getJSON(url, ms = 20000) {
 function loadExp(subj) {
   if (!(subj in S.exp)) {
     S.exp[subj] = undefined;
-    getJSON(`${BASE}exp/${subj}.json`).then(d => { if (d === undefined) Load.expFailed.add(subj); S.exp[subj] = d && typeof d === "object" ? d : {}; render(); }); // 返らなかった時は「読み込めませんでした」と再試行ボタンを出し、online の時にもやり直す（404 は解説なし＝「準備中」）
+    getJSON(`${BASE}exp/${subj}.json`).then(d => { if (d === undefined) Load.expFailed.add(subj); S.exp[subj] = d && typeof d === "object" ? d : {}; render(); recheckVerdict(subj); }); // 返らなかった時は「読み込めませんでした」と再試行ボタンを出し、online の時にもやり直す（404 は解説なし＝「準備中」）
   }
   return S.exp[subj];
 }
@@ -1638,7 +1710,7 @@ const itemOk = (it, a) => it.t === "ox" ? a === S.oxById[it.id]?.a : it.t === "g
 
 function startSession(title, items, opts = {}) {
   if (RO()) { toast(RO_MSG); return; }
-  if (opts.nested && S.stack.length >= MAX_STACK) { toast("これ以上重ねて開けません。前の問題に戻ってください"); return; } // 履歴に残せる段数と合わせる
+  if (opts.nested && S.stack.length >= MAX_STACK) { toast("これ以上は開けません。前の問題に戻ってください"); return; } // 履歴に残せる段数と合わせる
   items = items.filter(it => byType(it.t)[it.id]);
   if (!items.length) { toast("この条件の問題はありません"); return; }
   const sess = { title, items, i: 0, ans: {}, mode: opts.mode || "practice", start: now(), pass: opts.pass ?? null, done: false,
@@ -1651,22 +1723,35 @@ function startSession(title, items, opts = {}) {
   histNav(S.stack.length > depth ? "push" : "replace");
   saveSess(); render(); scrollSolveTop();
 }
+// 一問一答。subj が無ければ、受けるパートの全科目から
+const oxPool = subj => subj ? S.ox[subj] || [] : SUBJECTS.filter(s => myParts().includes(s.part)).flatMap(s => S.ox[s.id] || []);
+function oxStats(list) {
+  let done = 0, ok = 0, mastered = 0, wrong = 0;
+  for (const o of list) { const e = S.prog.q[o.id]; if (!(e?.n > 0)) continue; done++; if (lastOk(e)) { ok++; if (!e.u) mastered++; } if (isWrong(e)) wrong++; }
+  return { total: list.length, done, mastered, wrong, rate: done ? ok / done : null };
+}
+// n が 0 の時は全問。skip は今終わった束の問題（ほかに残りがある間は続けて出さない）
+function startOx({ subj = "", state = "smart", n = 10, skip = [] }) {
+  const all = oxFilter(S.prog, oxPool(subj), state), left = all.filter(id => !skip.includes(id)), ids = left.length ? left : all, k = n || ids.length;
+  S.oxLast = { subj, state, n };
+  startSession(`一問一答 ${subj ? SUBJ[subj].name : "全科目"}`, asItems(state === "smart" ? pick(S.prog, ids, ids, k, now()) : shuffle(ids).slice(0, k)));
+}
 const asItems = ids => ids.map(id => ({ t: id.startsWith("ox-") ? "ox" : id.startsWith("g-") ? "g" : "q", id }));
 
 function quick(n) {
   const all = myIds(), past = allPastIds().filter(inParts);
   const ids = pick(S.prog, all, past, n, now());
-  const m = { 5: "1分", 10: "3分", 20: "5分" }[n];
-  startSession(m ? `${m}でサッと ${n}問` : `今日の目安 ${n}問`, asItems(ids));
+  startSession(`まぜて出題 ${n}問`, asItems(ids));
 }
 
 // ---------- 小さな通知 ----------
 let toastTimer = 0;
-function toast(t) {
+function toast(t, ms = 2600) {
   const el = document.getElementById("toast");
   el.textContent = t; el.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.hidden = true), 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, ms);
 }
+function hideToast() { document.getElementById("toast").hidden = true; }
 
 function applyFont() { document.documentElement.dataset.font = S.prog.settings.font ?? 1; }
 // 画面の明るさは端末ごと。auto は端末（と claude.ai）の設定に任せ、light・dark はこちらで data-theme を付ける
@@ -1702,9 +1787,16 @@ const ICO = {
   wrong: '<circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/>',
   star: '<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>',
   done: '<circle cx="12" cy="12" r="8.5"/><path d="m8.3 12.3 2.6 2.6 4.9-5.4"/>',
+  book: '<path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/>',
+  cards: '<rect x="4" y="7" width="12" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v11"/>',
+  again: '<path d="M4.5 12a7.5 7.5 0 1 1 2.4 5.5M4.5 18v-4h4"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  x: '<path d="M7 7l10 10M17 7 7 17"/>',
+  back: '<path d="m14 6-6 6 6 6"/>',
 };
 const svg = (d, cls = "ico") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const CHEV = svg('<path d="m10 6 6 6-6 6"/>', "ico chev");
+const kbd = k => `<span class="kbd" aria-hidden="true">${k}</span>`; // キーの記号は幅の広い画面だけに出す（index.html の .kbd）
 
 // 同期の後の描き直し: 文字を入力している途中なら、入力欄を離れた時まで待つ（変換中の文字を守る）
 let renderLater = false;
@@ -1726,6 +1818,7 @@ function render() {
   // 無い表への直リンク: 科目の読み込みが済んでも見つからなければ一覧にする（＜ が1回空振りしないように）
   if (S.tab === "notes" && S.noteCard && S.notesDone[S.noteSubj] && !S.notes[S.noteSubj]?.cards.some(c => c.id === S.noteCard)) { S.noteCard = null; histNav("replace"); }
   const main = document.getElementById("main");
+  main.classList.toggle("home-view", S.tab === "home"); // ホームだけの見た目
   if (S.tab === "search" && document.getElementById("q")) updateSearch(); // 入力欄は作り直さない（変換中の文字を守る）
   else main.innerHTML = roBanner() + ({ home: viewHome, solve: viewSolveTab, notes: viewNotes, stats: viewStats, search: viewSearch })[S.tab]();
   const tabsHtml = TABS.map(([id, label]) =>
@@ -1750,7 +1843,7 @@ function render() {
 // 鍵を最初から取れなかった時（failed）は、その理由と「もう一度試す」
 const roBanner = () => !RO() || Active.state === "wait" ? "" : `<section class="card ro-card"><p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${Active.failed
     ? `このブラウザーが、このタブで記録を書くことを許しませんでした（${esc(Active.failed)}）。このタブは見るだけです（まとめ表・用語・検索は使えます）。`
-    : "別のタブで開いています。このタブは見るだけです（答える・★・メモ・記録を消す・模試は使えません。まとめ表・用語・検索は使えます）。"}</span></p>
+    : "別のタブで開いています。このタブは見るだけです（答える・☆の印・メモ・記録を消す・模試は使えません。まとめ表・用語・検索は使えます）。"}</span></p>
   <button class="btn primary" data-act="takeTab" ${Active.taking ? "disabled" : ""}>${Active.taking ? "切りかえています…" : Active.failed ? "もう一度試す" : "このタブで使う"}</button></section>`;
 
 function bar(rate, cls = "") {
@@ -1790,59 +1883,73 @@ const loadingPast = () => Load.failed.has("past")
   ? `<p class="empty">過去問を読み込めませんでした。電波の良い所で、もう一度読み込んでください。</p><button class="btn" data-act="retryLoad">もう一度読み込む</button>`
   : `<p class="empty">過去問を読み込み中…</p>`;
 
-// ---------- V2: いまの勉強スタイル（お手軽 × 今日の最適 × じっくり） ----------
-function viewHub() {
+// ---------- 続きから（ホームと解くタブ） ----------
+// ホームでは画面の主役の面（.lead）にする。最新の1件を大きく出し、ほかの途中の問題は折りたたみから選べる。本人確認中は出すが押せない
+function openSess() {
+  if (S.stack.length || RO()) return null;
+  const map = sessMap(), can = x => !x.done && canResume(x) && sessGenOk(x), top = sessLatest(map, can);
+  return top ? { top, more: Object.values(map).map(cleanSess).filter(s => s && s.sid !== top.sid && can(s)).sort((a, b) => (b.at || 0) - (a.at || 0)) } : null;
+}
+function viewResume(home) {
+  const r = openSess();
+  if (!r) return "";
+  const s = r.top, wait = S.mode === "pending", rest = s.mode === "exam" && s.limit ? s.limit - (now() - s.start) : null;
+  return `<section class="resume-box"><button class="resume ${home ? "lead" : ""}" data-act="resume" ${wait ? "disabled" : ""}>
+      <span class="resume-t">${home ? "" : "<small>続きから</small>"}<b>${ja(s.title)}</b><small class="num">${wait ? "記録を読み込んでいます" : `${home ? "続きから　" : ""}${s.i + 1} / ${s.items.length}問${rest == null ? "" : rest > 0 ? `・残り ${Math.ceil(rest / 60e3)}分` : "・時間切れ"}`}</small></span>
+      <span class="btn primary">再開する</span></button>
+    ${r.more.length ? `<details class="note-fold" data-fold="sess" ${S.foldOpen?.sess ? "open" : ""}><summary>ほかの途中の問題 ${r.more.length}件</summary><div class="list">${r.more.map(x => `<button class="row" data-act="resume" data-v="${esc(x.sid)}" ${wait ? "disabled" : ""}><span class="row-main"><b>${esc(x.title)}</b><small class="num">${x.i + 1} / ${x.items.length}問</small></span>${CHEV}</button>`).join("")}</div></details>` : ""}</section>`;
+}
+
+// ---------- ほかの始め方（すきま・おすすめ・じっくり） ----------
+function viewHub(due, soon) {
   const hub = S.v2ui?.hub || "smart", dis = S.past ? "" : "disabled";
   const read = S.prog.read || {}, list = orderedNoteCards(S.notes, myParts()), unread = list.filter(x => read[x.card.id]?.r !== 1).length;
-  const tabs = [["quick", "サクッと", "1分"], ["smart", "今日の最適", "3〜5分"], ["deep", "じっくり", "15分〜"]];
+  const tabs = [["quick", "すきま", "1分"], ["smart", "おすすめ", "3〜5分"], ["deep", "じっくり", "15分〜"]];
   const body = hub === "quick" ? `
-    <p class="fine">30秒〜1分のすきま時間に。長い事例文のない短い問題だけを出します。</p>
+    <p class="fine">事例文のない短い問題だけを出します。</p>
     <div class="quick quick-v2">
       <button class="qbtn" data-act="quickShort" data-n="5" ${dis}><b>短文</b><span>過去問 5問</span></button>
       <button class="qbtn" data-act="quickOx" data-n="5" ${allOxIds().length ? "" : "disabled"}><b>○×</b><span>一問一答 5問</span></button>
       <button class="qbtn" data-act="gStart" data-n="5" ${S.gloss.length ? "" : "disabled"}><b>用語</b><span>カード 5枚</span></button>
     </div>
-    <button class="btn" data-act="nextUnreadNote" ${list.length && unread ? "" : "disabled"}>未読のまとめ表を1枚見る<small class="btn-sub">残り ${unread}枚</small></button>`
+    <p class="label">まぜて出題</p>
+    <div class="quick">${[5, 10, 20].map(n => `<button class="qbtn slim" data-act="quick" data-v="${n}" ${dis}><b class="num">${n}問</b></button>`).join("")}</div>
+    <button class="btn" data-act="nextUnreadNote" ${list.length && unread ? "" : "disabled"}>まとめ表を1枚読む<small class="btn-sub">まだ読んでいない表 ${unread}枚</small></button>`
   : hub === "deep" ? `
-    <p class="fine">時間を計る模試と、まとめ表の通読はここから始めます。</p>
-    <div class="grid hub-grid">
-      <button class="tile" data-act="goMock" ${dis}><b>模試・ミニ模試</b><small>時間を計って本番採点</small></button>
-      <button class="tile" data-act="zeroGuard" ${dis}><b>危険な群を集中</b><small>0点になりそうな群から10問</small></button>
-      <button class="tile" data-act="nextUnreadNote" ${list.length && unread ? "" : "disabled"}><b>まとめ表 連続周回</b><small>読んだ ${list.length - unread} / ${list.length}枚</small></button>
-      <button class="tile" data-act="goWrong"><b>間違いノート</b><small>間違い・自信なしを解き直す</small></button>
-      <button class="tile" data-act="goCustom" ${dis}><b>カスタム演習</b><small>年度×科目×状態で組む</small></button>
+    <p class="fine">時間を計る模試と、まとめ表の通読を始めます。</p>
+    <div class="hub-grid">
+      <button class="tile" data-act="goMock" ${dis}><b>模試・ミニ模試</b><small>本番と同じ時間で採点</small></button>
+      <button class="tile" data-act="zeroGuard" ${dis}><b>0点の科目群をなくす</b><small>得点の少ない科目群から10問</small></button>
+      <button class="tile" data-act="nextUnreadNote" ${list.length && unread ? "" : "disabled"}><b>まとめ表の通読</b><small>読んだ ${list.length - unread} / ${list.length}枚</small></button>
+      <button class="tile" data-act="goWrong"><b>間違いノート</b><small>間違えた問題と自信のない問題</small></button>
+      <button class="tile" data-act="goCustom" ${dis}><b>絞り込み</b><small>回と科目と状態で選ぶ</small></button>
       <button class="tile" data-act="goMyNotes"><b>マイノート</b><small>書いたメモ ${memoList(S.prog.memos).length}件</small></button>
     </div>`
   : `
-    <p class="fine">0点になりそうな科目群・復習の期限・未回答から、合格に近い順に自動で選びます。</p>
-    <button class="btn primary" data-act="smartStart" data-n="10" ${dis}>合格最短セットを始める（10問）<small class="btn-sub">0点リスク群・復習期限・未回答から選抜</small></button>`;
-  return `<section class="card style-hub" aria-label="いまの勉強スタイル">
-    <p class="label">いまの勉強スタイル</p>
+    <p class="fine">点が取れていない科目群と、復習の時期が来た問題から選びます。</p>
+    <button class="btn" data-act="smartStart" data-n="10" ${dis}>おすすめの10問を始める</button>`;
+  return `<section class="card style-hub" aria-label="ほかの始め方">
+    <h2 class="card-h">ほかの始め方</h2>
     <div class="seg hub-seg" role="tablist">${tabs.map(([v, n, m]) => `<button role="tab" aria-selected="${hub === v}" class="${hub === v ? "on" : ""}" data-act="hubMode" data-v="${v}">${n}<small>${m}</small></button>`).join("")}</div>
     ${body}
+    <div class="lrows">
+      ${S.gloss.length ? `<button class="lrow" data-act="gStart" data-n="10">${svg(ICO.cards)}<span class="lrow-t">用語カード</span><b class="num">10枚</b>${CHEV}</button>` : ""}
+      <button class="lrow" data-act="review" ${due ? "" : "disabled"}>${svg(ICO.again)}<span class="lrow-t">復習の時期が来た問題${due ? "" : `<small>${soon ? `${soon}分後から出ます` : "いまはありません"}</small>`}</span>${due ? `<b class="num">${due}問</b>${CHEV}` : ""}</button>
+      <button class="lrow" data-act="goReview">${svg(ICON.solve)}<span class="lrow-t">復習の一覧</span>${CHEV}</button>
+    </div>
   </section>`;
 }
 
 function viewWeaknessItems(items, from) {
   if (!items.length) return `<p class="empty">教材を読み込んでいます…</p>`;
-  return `<div class="weak-list">${items.map(u => {
-    const statText = u.recommended
-      ? `過去問 ${u.total}問・未着手`
-      : `正答率 ${pct(u.rate)}（${u.ok}/${u.done}問）`;
-    const toneCls = u.recommended ? "none" : tone(u.rate);
-    return `<article class="weak-item">
-      <div class="weak-head">
-        <span class="weak-subj">${esc(u.subjName)}</span>
-        <span class="weak-metric num ${toneCls}">${esc(statText)}</span>
-      </div>
-      <p class="weak-title"><b>${esc(u.themeName)}</b></p>
-      <p class="fine weak-note">過去問 <span class="num">${u.total}</span>問${u.note ? `・まとめ表「${esc(u.note.title)}」` : ""}</p>
-      <div class="weak-actions">
-        <button class="btn small tonal" data-act="weakRetry" data-v="${esc(u.themeId)}">この単元を解き直す</button>
-        ${u.note ? `<button class="btn small" data-act="weakNote" data-subj="${esc(u.note.subj)}" data-v="${esc(u.note.id)}" data-theme="${esc(u.themeId)}" data-from="${esc(from)}">まとめ表で復習</button>` : ""}
-      </div>
-    </article>`;
-  }).join("")}</div>`;
+  return `<div class="weak-list">${items.map(u => `<article class="weak-item">
+      <button class="weak-go" data-act="weakRetry" data-v="${esc(u.themeId)}">
+        <span class="weak-main"><span class="weak-head"><span class="weak-subj">${esc(u.subjName)}</span><span class="weak-note">過去問 <span class="num">${u.total}</span>問</span></span>
+        <b class="weak-title ja">${wbr(u.themeName)}</b>
+        ${u.recommended ? "" : `<span class="weak-metric num ${tone(u.rate)}">正答率 ${pct(u.rate)}（${u.ok}/${u.done}問）</span>`}</span>
+        <span class="sr">${u.recommended ? "この単元を解く" : "この単元を解き直す"}</span>${CHEV}</button>
+      ${u.note ? `<button class="weak-table" data-act="weakNote" data-subj="${esc(u.note.subj)}" data-v="${esc(u.note.id)}" data-theme="${esc(u.themeId)}" data-from="${esc(from)}">まとめ表${u.note.title === u.themeName ? "" : `<small class="ja">${wbr(u.note.title)}</small>`}</button>` : ""}
+    </article>`).join("")}</div>`;
 }
 
 // 罫で分けた3つの数字
@@ -1854,39 +1961,61 @@ function viewSubjectProgress(subjects) {
     return `<button class="subj-row ${s.inParts ? "" : "is-off"}" data-act="startSubj" data-v="${esc(s.id)}" ${s.total ? "" : "disabled"}>
       <div class="subj-top">
         <b>${esc(s.name)}</b>
-        <span class="subj-nums num">達成 ${attPct}%（${s.answered}/${s.total}） ／ <span class="${tn === "bad" ? "ng-t" : tn === "warn" ? "warn-t" : ""}">正答率 ${pct(s.accuracyRate)}</span></span>
+        <span class="subj-nums num">解いた ${attPct}%（${s.answered}/${s.total}）${s.answered ? `　<span class="${tn === "bad" ? "ng-t" : tn === "warn" ? "warn-t" : ""}">正答率 ${pct(s.accuracyRate)}</span>` : ""}</span>
       </div>
-      <div class="subj-bars">
-        <span class="bar" role="img" aria-label="${esc(s.name)} 達成率 ${attPct}% 正答率 ${pct(s.accuracyRate)}"><span style="width:${attPct}%"></span></span>
-      </div>
+      <span class="bar" role="img" aria-label="${esc(s.name)} 解いた割合 ${attPct}% 正答率 ${pct(s.accuracyRate)}"><span style="width:${attPct}%"></span></span>
     </button>`;
   }).join("")}</div>`;
 }
 
-// 今日の集中復習。ホームは絞り込みの3つの行を、復習タブは出題の決まりを添える
-function viewFocusReview(sum, home) {
+// 今日の学習。途中の問題が無い時のホームでは画面の主役の面（lead）。ホームは始めるボタンだけ、復習タブは残りの内訳と出題の決まりを添える
+function viewFocusReview(sum, home, lead) {
   const p = S.prog, qs = S.past?.questions || [], mp = myParts(), dis = S.past ? "" : "disabled";
-  const f = buildFocusedReview(p, qs, 10, now(), mp, () => 0.5);
-  const mix = [["間違い", f.counts.wrong], ["復習待ち", f.counts.review], ["未着手", f.counts.fresh]].filter(x => x[1]).map(x => `${x[0]} ${x[1]}問`).join("・");
+  const f = buildFocusedReview(p, qs, 10, now(), mp, () => 0.5), c = f.counts;
+  const mix = [["間違えた問題", c.wrong], ["復習待ち", c.review], ["新しい問題", c.fresh]].filter(x => x[1]).map(x => `${x[0]} ${x[1]}問`).join("、");
+  const from = !mix ? "" : c.wrong || c.review ? `${mix}を出します` : `まだ解いていない問題から${c.fresh}問出します`;
   const today = sum.todayDone, goal = sum.dailyTarget, reached = today >= goal;
-  return `<section class="card focus-review" aria-label="今日の集中復習">
-    <div class="fr-head"><h2 class="card-h">今日の集中復習</h2>
-      <p class="fr-goal num ${reached ? "ok-t" : ""}">${reached ? `${svg(ICO.done)}<span class="sr">今日の目安に届きました</span>` : ""}${sum.manual ? "自分の目標" : "目安"}<b>${today}</b>/ ${goal}問</p></div>
-    <div class="meter" role="img" aria-label="今日の目安 ${today} / ${goal}問"><span style="width:${Math.round(sum.todayRate * 100)}%"></span></div>
-    <p class="fr-pool"><span>間違い <b class="num ng-t">${f.pool.wrong}</b>問</span><span>復習待ち <b class="num">${f.pool.review}</b>問</span><span>未着手 <b class="num">${f.pool.fresh}</b>問</span></p>
-    <div class="fr-cta">
-      <button class="btn primary" data-act="focusReview" data-n="10" ${dis}>10問で始める${mix ? `<small class="btn-sub">${mix}から</small>` : ""}</button>
-      <button class="btn" data-act="focusReview" data-n="20" aria-label="20問で始める" ${dis}>20問</button>
-    </div>
-    ${home ? `<div class="lrows">${filterRows(p, qs, mp)}
-      <button class="lrow" data-act="goReview">${svg(ICON.solve)}<span class="lrow-t">科目別に解き直す</span>${CHEV}</button></div>`
-      : `<p class="fine">間違い、復習待ち、未着手の順に出題します。復習待ちは、ふせんを付けた問題と、復習の時期が来た問題の合計です。</p>`}
+  const goalLine = `<p class="fr-goal num ${reached ? "ok-t" : ""}">${reached ? `${svg(ICO.done)}<span class="sr">今日の目安に届きました</span>` : ""}${sum.manual ? "自分の目標" : "目安"}<b>${today}</b>/ ${goal}問</p>`;
+  const meter = `<div class="meter" role="img" aria-label="今日の目安 ${today} / ${goal}問"><span style="width:${Math.round(sum.todayRate * 100)}%"></span></div>`;
+  const start = (n, cls) => `<button class="${cls}" data-act="focusReview" data-n="${n}" aria-label="${n}問で始める" ${dis}>${n === 10 ? "10問で始める" : `${n}問`}</button>`;
+  // ホーム: 塗ったボタンは主役の1本だけ。5問と20問（途中の問題がある時は10問も）は文字の操作にする
+  if (home) return `<section class="focus-review ${lead ? "lead" : "side"}" aria-label="今日の学習">
+    <div class="fr-head"><h2 class="card-h">今日の学習</h2>${goalLine}</div>
+    ${meter}
+    ${lead && from ? `<p class="fine ja">${wbr(from)}</p>` : ""}
+    ${lead ? start(10, "btn primary") : ""}
+    <div class="fr-more">${lead ? "" : start(10, "fr-n")}${start(5, "fr-n")}${start(20, "fr-n")}</div>
+  </section>`;
+  return `<section class="card focus-review" aria-label="今日の学習">
+    <div class="fr-head"><h2 class="card-h">今日の学習 <small>過去問から</small></h2>${goalLine}</div>
+    ${meter}
+    <p class="fr-pool"><span>間違い <b class="num ng-t">${f.pool.wrong}</b>問</span><span>復習待ち <b class="num">${f.pool.review}</b>問</span><span>まだ解いていない <b class="num">${f.pool.fresh}</b>問</span></p>
+    <div class="fr-cta">${start(10, "btn primary")}${start(5, "btn")}${start(20, "btn")}</div>
+    <details class="note-fold" data-fold="focusRule" ${S.foldOpen?.focusRule ? "open" : ""}><summary>出題の決まり</summary><p class="fine">過去問の中から、間違い、復習待ち、まだ解いていない問題の順に出します。復習待ちは、☆を付けた問題と、復習の時期が来た問題の合計です。</p></details>
   </section>`;
 }
-function filterRows(p, qs, mp, notes = []) {
-  return [["wrongOnlyReview", ICO.wrong, "間違えた問題だけ", wrongOnlyIds(p, qs, mp).length], ["flagOnlyReview", ICO.star, "要復習（ふせん）だけ", flaggedReviewIds(p, qs, mp).length]]
-    .map(([act, ico, label, n], i) => `<button class="lrow" data-act="${act}" ${n ? "" : "disabled"}>${svg(ico)}<span class="lrow-t">${label}${notes[i] ? `<small>${notes[i]}</small>` : ""}</span><b class="num">${n}問</b>${CHEV}</button>`).join("");
+// ホームの一問一答。主役の下に置き、塗らないボタンですぐ始める
+function viewOxHome() {
+  if (Load.failed.has("ox") && !allOxIds().length) return "";
+  const st = oxStats(oxPool()), dis = st.total ? "" : "disabled";
+  return `<section class="ox-home" aria-label="一問一答">
+    <div class="sec-head"><h2 class="card-h ja">${wbr("一問一答で知識を固める")}</h2><button class="textlink" data-act="goOx">条件を選ぶ${CHEV}</button></div>
+    <p class="fine num">${st.total ? `習得 <b>${st.mastered}</b> / ${st.total}問・未解答 <b>${st.total - st.done}</b>問` : "一問一答を読み込み中…"}</p>
+    <div class="ox-quick">
+      <button class="qbtn" data-act="quickOx" data-n="10" ${dis}><b class="num">10問</b><span class="ja">${wbr("弱点・未解答から")}</span></button>
+      <button class="qbtn" data-act="quickOx" data-n="20" data-state="all" ${dis}><b class="num">20問</b><span class="ja">${wbr("全科目まとめて")}</span></button>
+    </div>
+  </section>`;
 }
+// 間違い・あとで見直すの行。0問の行は、復習の画面では何が集まる所かを書いて残し、ホームでは下の1行（emptyFilters）にまとめる
+// 数えるのも出すのも同じ reviewIds を使う。t = all（過去問と一問一答）・q（過去問）・ox（一問一答）
+const reviewQs = t => [...(t === "ox" ? [] : S.past?.questions || []), ...(t === "q" ? [] : Object.entries(S.ox).flatMap(([subj, l]) => l.map(o => ({ id: o.id, subj }))))];
+const reviewIds = (kind, t) => (kind === "wrong" ? wrongOnlyIds : flaggedReviewIds)(S.prog, reviewQs(t), myParts());
+const filterDefs = t => [["wrongOnlyReview", ICO.wrong, "間違えた問題だけ", "間違えた問題", reviewIds("wrong", t).length, t],
+  ["flagOnlyReview", ICO.star, "あとで見直す問題", "あとで見直す問題", reviewIds("flag", t).length, t]];
+const filterRows = (defs, notes = []) => defs
+  .map(([act, ico, label, name, n, t], i) => `<button class="lrow" data-act="${act}" data-t="${t}" ${n ? "" : "disabled"}>${svg(ico)}<span class="lrow-t ja">${wbr(n ? label : `${name}はまだありません`)}${n && notes[i] ? `<small class="ja">${wbr(notes[i])}</small>` : ""}</span>${n ? `<b class="num">${n}問</b>${CHEV}` : ""}</button>`).join("");
+const emptyFilters = defs => { const z = defs.filter(d => !d[4]).map(d => d[3]); return z.length ? `<p class="fine pick-empty ja">${wbr(`${z.length > 1 ? `${z.join("と、")}は、` : `${z[0]}は`}まだありません`)}</p>` : ""; };
 
 function viewHome() {
   const t = now(), p = S.prog;
@@ -1896,9 +2025,7 @@ function viewHome() {
   const qs = S.past?.questions || [];
   const sum = studySummary(p, qs, t, mp);
   const left = sum.daysLeft;
-  const resume = S.stack.length || RO() ? null : sessLatest(sessMap(), x => !x.done && canResume(x) && sessGenOk(x)); // 要る教材が読み終わってから出す。本人確認中は出すが押せない
-  const wrongN = [...allPastIds(), ...allOxIds()].filter(id => { const e = p.q[id]; return isWrong(e) || e?.u; }).length;
-  const pr = pred();
+  const days = streak(p.days, t);
   const wk = S.past && Object.keys(S.themes).length ? extractWeaknesses(p, qs, S.themes, S.tags, S.notes, mp, 3) : null;
   const quietLocal = S.localOk && S.mode === "local" && standalone(); // 端末に保存できている時の知らせは、画面のいちばん下に小さく出す
   const isDefaultDate = sum.examDate === DEFAULT_EXAM_DATE;
@@ -1908,6 +2035,7 @@ function viewHome() {
     : left === 0
       ? `<strong>試験当日</strong>`
       : `<span>試験から</span><strong class="num">${Math.abs(left)}</strong><span>日経過</span>`;
+  const resume = viewResume(true), picks = filterDefs("all");
   return `
   <section class="hero">
     <div class="hero-main">
@@ -1916,7 +2044,6 @@ function viewHome() {
       </div>
       <p class="count">${countLine}</p>
     </div>
-    <div class="streak"><b class="num">${streak(p.days, t)}</b><span>日連続</span></div>
     ${S.examEditOpen ? `<div class="exam-editor">
       <label class="label" for="home-exam-date">試験日</label>
       <div class="exam-editor-row">
@@ -1929,44 +2056,36 @@ function viewHome() {
   ${S.mode === "pending" ? `<p class="sync">記録を読み込んでいます…</p>` : ""}
   ${!quietLocal && (!S.localOk || S.mode === "local") ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${esc(syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync }))}</span></p>` : ""}
   ${S.sessOk ? "" : `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>途中の答えをこの端末に保存できませんでした（容量がいっぱいなど）。解いている束を閉じると、途中から再開できないおそれがあります。</span></p>`}
-  ${resume ? `<button class="resume" data-act="resume" ${S.mode === "pending" ? "disabled" : ""}>${svg('<path d="M8 5v14l11-7z"/>')}<span><b>続きから</b><small>${S.mode === "pending" ? "記録を読み込み中…（終わると再開できます）" : `${esc(resume.title)}　${resume.i + 1}/${resume.items.length}問目`}</small></span></button>` : ""}
-  ${viewFocusReview(sum, true)}
-  ${wk ? `<section class="card weakness-card" id="home-weakness">
-    <div class="sec-head"><h2 class="card-h">弱点の単元</h2><button class="textlink" data-act="goWeakness">すべて見る${CHEV}</button></div>
-    ${wk.mode === "history" ? "" : `<p class="fine"><span class="badge plain">重要頻出単元</span>解いた問題が少ないので、出題の多い単元を表示しています</p>`}
+  ${resume}${viewFocusReview(sum, true, !resume)}${viewOxHome()}
+  <div class="home-l">
+  <section class="card pick" aria-label="自分で選ぶ">
+    <button class="lrow" data-act="goSubjects">${svg(ICO.book)}<span class="lrow-t">科目から選ぶ</span>${CHEV}</button>
+    ${filterRows(picks.filter(d => d[4]))}
+  </section>
+  ${viewHub(due, soon.length ? Math.max(1, Math.ceil((dueAt(soon[0]) - t) / 60e3)) : 0)}
+  ${emptyFilters(picks)}
+  </div>
+  <div class="home-r">
+  ${wk ? `<section class="weakness-card" id="home-weakness">
+    <div class="sec-head"><h2 class="card-h">${wk.mode === "history" ? "弱点の単元" : "おすすめの単元"}</h2><button class="textlink" data-act="goWeakness">すべて見る${CHEV}</button></div>
+    <p class="fine ja">${wbr(`${wk.mode === "history" ? "" : "過去の試験でよく出た単元です。"}押すと問題を始めます`)}</p>
     ${viewWeaknessItems(wk.items, "home")}
   </section>` : ""}
-  ${S.past ? `<section class="card subj-overview">
+  ${S.past ? `<section class="subj-overview">
     <div class="sec-head"><h2 class="card-h">全体の進み具合</h2><button class="textlink" data-act="tab" data-v="stats">分析で見る${CHEV}</button></div>
-    ${figs([["解答率", pct(sum.attemptRate), `${sum.answered} / ${sum.total}問`], ["正答率", pct(sum.accuracyRate), `${sum.ok} / ${sum.answered}問`], ["未習得", sum.unmastered, "問"]])}
-    <p class="fine num">${sum.manual ? `残り${sum.leftForPace}日・未習得${sum.unmastered}問からの目安は1日 ${sum.autoDaily}問` : `目安は未習得 ${sum.unmastered}問を残り${sum.leftForPace}日で割った数です`}</p>
-    <details class="note-fold" data-fold="homeSubj" ${S.foldOpen?.homeSubj ? "open" : ""}><summary>全13科目の進捗</summary>
-      <p class="fine">科目を選ぶと、その科目の演習を始めます</p>${viewSubjectProgress(sum.subjects)}</details>
-  </section>` : ""}
-  ${S.past ? viewPredict(pr) : loadingPast()}
-  ${viewHub()}
-  <div class="duo">
-    <button class="review ${due ? "" : "is-empty"}" data-act="review" ${due ? "" : "disabled"}>
-      <span class="label">今日の復習</span><span class="big num">${due}<small>問</small></span>
-      <span class="sub">${due ? "忘れかけた所から" : soon.length ? `${Math.max(1, Math.ceil((dueAt(soon[0]) - t) / 60e3))}分後から出ます` : "いまはありません"}</span>
-    </button>
-    <button class="review alt" data-act="goWrong">
-      <span class="label">間違いノート</span><span class="big num">${wrongN}<small>問</small></span>
-      <span class="sub">間違い・自信なし</span>
-    </button>
+    ${figs([["解いた割合", pct(sum.attemptRate), `${sum.answered} / ${sum.total}問`], ["正答率", pct(sum.accuracyRate), `${sum.ok} / ${sum.answered}問`], ["残りの問題", sum.unmastered, "正解で減る"]])}
+    ${sum.manual ? `<p class="fine num">残り${sum.leftForPace}日で終えるなら1日 ${sum.autoDaily}問が目安です</p>` : ""}
+    <details class="note-fold" data-fold="homeSubj" ${S.foldOpen?.homeSubj ? "open" : ""}><summary>科目ごとの進み具合</summary>
+      <p class="fine">科目を押すと、その科目の問題を始めます</p>${viewSubjectProgress(sum.subjects)}</details>
+  </section>` : loadingPast()}
+  <section class="grass-card">
+    <div class="sec-head"><h2 class="card-h">学習カレンダー</h2><span class="fine">${days ? `<b class="num">${days}</b>日連続` : "直近12週"}</span></div>
+    ${viewGrass()}
+    <p class="fine cheer">${CHEER[dayNo(t) % CHEER.length]}</p>
+  </section>
   </div>
-  <h2 class="h">すぐ始める</h2>
-  <div class="quick">
-    ${[[5, "1分"], [10, "3分"], [20, "5分"]].map(([n, m]) => `<button class="qbtn" data-act="quick" data-v="${n}" ${S.past ? "" : "disabled"}><b>${m}</b><span>${n}問</span></button>`).join("")}
-  </div>
-  ${S.gloss.length ? `<button class="btn gbtn" data-act="gStart" data-n="10">${svg('<rect x="4" y="6" width="13" height="14" rx="2"/><path d="M8 3h11a1 1 0 0 1 1 1v13"/>')}用語カードを10枚めくる<small class="btn-sub">覚えた・まだ で、忘れたころにまた出します</small></button>` : ""}
-  ${S.past ? viewSignals(pr) : ""}
-  ${viewDaily()}
-  <p class="cheer">${CHEER[dayNo(t) % CHEER.length]}</p>
-  <h2 class="h">学習カレンダー <small>直近12週</small></h2>
-  ${viewGrass()}
   ${quietLocal ? `<p class="fine">${esc(syncMessage({ localOk: true, mode: "local", standalone: true }))}</p>` : ""}
-  ${mp.length < 3 ? `<p class="fine">受けるパート: ${mp.join("・")}（分析の画面の設定で変えられます）。演習と今日の目安はこのパートから出します。</p>` : ""}`;
+  ${mp.length < 3 ? `<p class="fine">受けるパート: ${mp.join("・")}（分析の設定で変えられます）。問題と目安はこのパートから出します。</p>` : ""}`;
 }
 
 function viewPredict(pr) {
@@ -1991,7 +2110,7 @@ function viewPredict(pr) {
     <div class="predict-head"><p class="label">合格予測（第39回の目安）</p>${badge}</div>
     ${gauge(gp)}
     ${pr.ready ? `<p class="fine center">${some ? `受けるパート ${mp.join("・")} の合計` : `合格ライン ${pr.pass ?? "—"}点（第${S.latest?.exam ?? "—"}回）`}・答えた過去問 ${pr.done}問の正答率 ${pct(pr.rate)} から計算</p>
-      ${zs.zero.length || zs.untouched.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${zs.zero.length ? `正答0の群: ${zs.zero.map(esc).join("、")}。` : ""}${zs.untouched.length ? `未着手の群: ${zs.untouched.map(esc).join("、")}。` : ""}1群でも0点だと、点が届いても不合格です。</span></p>` : ""}`
+      ${zs.zero.length || zs.untouched.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>${zs.zero.length ? `正答0の群: ${zs.zero.map(esc).join("、")}。` : ""}${zs.untouched.length ? `まだ解いていない群: ${zs.untouched.map(esc).join("、")}。` : ""}1群でも0点だと、点が届いても不合格です。</span></p>` : ""}`
       : `<p class="need">あと <b class="num">${pr.need}</b> 問で予測が出ます</p><p class="fine center">過去問を${PRED_MIN}問答えると、科目群ごとの正答率と本番の出題数から点を出します。</p>`}
     <div class="parts3">${parts}</div>
     <details class="note-fold" data-fold="predNote" ${S.predNoteOpen ? "open" : ""}><summary>基準点の見方</summary><p class="fine">第39回の基準点は試験のあとに決まるので、これは目安です。パートの基準点は第38回の公式（A 32.23・B 20.43・C 11.33点）を使っています。パート合格は、総合で届かなかった時に、そのパートの基準点以上で、かつそのパートの科目群すべてで得点があれば認められます。</p></details>
@@ -2001,13 +2120,13 @@ function viewPredict(pr) {
 function viewSignals(pr) {
   const order = { A: [1, 2, 3, 4], B: [6, 7, 8, 9, 10], C: [5, 11] };
   const risky = pr.groups.filter(g => myParts().includes(g.part) && (g.rate == null || g.rate < 0.4));
-  return `<h2 class="h">11科目群の信号</h2>
-  ${risky.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>1群でも0点だと不合格です。${risky.slice(0, 4).map(g => `「${esc(g.short)}」`).join("")}${risky.length > 4 ? `ほか${risky.length - 4}群` : ""}が${risky.some(g => g.rate != null) ? "低いか手つかず" : "手つかず"}です。</span></p>` : ""}
+  return `<h2 class="h">科目群ごとの正答率</h2>
+  ${risky.length ? `<p class="warnbox">${svg('<path d="M12 4 2 20h20z"/><path d="M12 10v4M12 17v.5"/>')}<span>1群でも0点だと不合格です。${risky.slice(0, 4).map(g => `「${esc(g.short)}」`).join("")}${risky.length > 4 ? `ほか${risky.length - 4}群` : ""}が${risky.some(g => g.rate != null) ? "4割未満か、まだ解いていない科目群" : "まだ解いていない科目群"}です。</span></p>` : ""}
   ${["A", "B", "C"].map(pt => `<p class="label part-l">パート${pt}${myParts().includes(pt) ? "" : "（受けない）"}</p><div class="sig">${order[pt].map(gn => {
     const g = pr.groups.find(x => x.group === gn), tn = tone(g.rate);
-    return `<button class="sigt ${tn}" data-act="group" data-v="${gn}"><b>${esc(g.short)}</b><span class="num"><span class="sym" aria-hidden="true">${({ good: "○", warn: "△", bad: "×", none: "−" })[tn]}</span>${g.rate == null ? "未着手" : pct(g.rate)}</span><small>${g.done}問</small></button>`;
+    return `<button class="sigt ${tn}" data-act="group" data-v="${gn}"><b>${esc(g.short)}</b><span class="num"><span class="sym" aria-hidden="true">${({ good: "○", warn: "△", bad: "×", none: "−" })[tn]}</span>${g.rate == null ? "まだ" : pct(g.rate)}</span><small>${g.done}問</small></button>`;
   }).join("")}</div>`).join("")}
-  <p class="fine">○ 6割以上・△ 4〜6割・× 4割未満・− 未着手。タップでその群を解きます。</p>`;
+  <p class="fine">○ 6割以上、△ 4〜6割、× 4割未満、− まだ解いていない。押すとその科目群を解きます。</p>`;
 }
 
 function dailyPick() {
@@ -2024,8 +2143,8 @@ function viewDaily() {
     const o = dp.ox;
     return `<h2 class="h">今日の1枚 <small>一問一答</small></h2><section class="card daily">
       <p class="src">${esc(SUBJ[o.id.split("-")[1]]?.name || "")}${o.tag ? `<span>${esc(o.tag)}</span>` : ""}</p>
-      <p class="oxq">${esc(o.q)}</p>
-      ${S.dailyOpen ? `<p class="daily-a ${o.a ? "ok" : "ng"}"><b>${o.a ? "○ 正しい" : "× 間違い"}</b></p><p class="fine">${esc(o.exp || "")}</p>`
+      <p class="oxq">${ja(o.q)}</p>
+      ${S.dailyOpen ? `<p class="daily-a ${o.a ? "ok" : "ng"}"><b>${o.a ? "○ 正しい" : "× 間違い"}</b></p><p class="fine">${ja(o.exp || "")}</p>`
         : `<button class="btn" data-act="dailyOpen">答えを見る</button>`}
     </section>`;
   }
@@ -2048,23 +2167,24 @@ function viewGrass() {
     const lv = n === 0 ? 0 : n < 10 ? 1 : n < 20 ? 2 : n < 40 ? 3 : 4;
     cells.push(`<span class="gc l${lv} ${+d === +t ? "today" : ""}" title="${d.getMonth() + 1}/${d.getDate()} ${n}問"></span>`);
   }
-  return `<div class="card grass-card"><div class="grass" role="img" aria-label="直近12週で${active}日、合計${total}問">${cells.join("")}</div>
-    <div class="grass-legend"><span class="fine">${active}日・合計 <span class="num">${total}</span>問</span><span class="lg">少<span class="gc l1"></span><span class="gc l2"></span><span class="gc l3"></span><span class="gc l4"></span>多</span></div></div>`;
+  if (!total) return `<p class="fine">まだ記録がありません</p>`; // 空のマスは出さない
+  return `<div class="grass" role="img" aria-label="直近12週で${active}日、合計${total}問">${cells.join("")}</div>
+    <div class="grass-legend"><span class="fine">${active}日・合計 <span class="num">${total}</span>問</span><span class="lg">少<span class="gc l1"></span><span class="gc l2"></span><span class="gc l3"></span><span class="gc l4"></span>多</span></div>`;
 }
 
 // ---------- 解く（入口） ----------
 const ORDERS = [["seq", "順番"], ["rand", "ランダム"], ["wrong", "間違えた問題"], ["new", "未回答"]];
-const SOLVE_VIEWS = [["past", "過去問"], ["ox", "一問一答"], ["gloss", "用語"], ["mock", "模試"], ["wrong", "復習"], ["custom", "カスタム"]];
+const SOLVE_VIEWS = [["past", "過去問"], ["ox", "一問一答"], ["gloss", "用語"], ["mock", "模試"], ["wrong", "復習"], ["custom", "絞り込み"]];
 
 function viewSolveTab() {
   const seg = `<div class="seg solve-seg" role="tablist">${SOLVE_VIEWS.map(([v, l]) =>
     `<button role="tab" data-act="solveView" data-v="${v}" aria-selected="${S.solveView === v}">${l}</button>`).join("")}</div>`;
   const body = ({ past: viewPast, ox: viewOx, gloss: viewGloss, mock: viewMock, wrong: viewWrong, custom: viewCustom })[S.solveView]();
-  return `<h1 class="title">解く</h1>${seg}${body}`;
+  return `${S.solveFrom ? `<button class="back" data-act="solveBack">${svg(ICO.back)}ホーム</button>` : ""}<h1 class="title">解く</h1>${viewResume()}${seg}${body}`;
 }
 
 // ---------- V2: カスタム演習（年度×科目×状態×形式） ----------
-const CF_STATES = [["unanswered", "未回答"], ["wrong", "間違えた"], ["unsure", "自信なし"], ["due", "復習期限"], ["ok", "正解済み"], ["flag", "★"], ["memo", "メモあり"]];
+const CF_STATES = [["unanswered", "未回答"], ["wrong", "間違えた"], ["unsure", "自信なし"], ["due", "復習期限"], ["ok", "正解済み"], ["flag", "あとで見直す"], ["memo", "メモあり"]];
 const CF_FORMS = [["all", "すべて"], ["short", "短文"], ["case", "事例"], ["fig", "図あり"]];
 const CF_N = [5, 10, 20, 50, 125];
 const LS_PRESETS = "kaigo-presets-v1";
@@ -2076,9 +2196,9 @@ function viewCustom() {
   const exams = [...new Set(S.past.questions.map(q => q.exam))].sort((a, b) => b - a);
   const chip = (k, v, l) => `<button class="chip" data-act="cfToggle" data-k="${k}" data-v="${esc(String(v))}" aria-pressed="${f[k].includes(v)}">${esc(l)}</button>`;
   const presets = loadPresets();
-  return `<p class="lead">年度・科目・状態・形式を組み合わせて、自分だけの問題セットを作ります。何も選ばない項目は「すべて」です。</p>
+  return `<p class="lead">回、科目、状態、形式で問題を絞り込みます。選ばない項目は「すべて」になります。</p>
   <div class="cf-grid">
-    <section class="cf-box"><p class="label">年度</p><div class="chips">${exams.map(e => chip("exams", e, `第${e}回`)).join("")}</div></section>
+    <section class="cf-box"><p class="label">回</p><div class="chips">${exams.map(e => chip("exams", e, `第${e}回`)).join("")}</div></section>
     <section class="cf-box"><p class="label">パート</p><div class="chips">${["A", "B", "C"].map(p => chip("parts", p, `パート${p}`)).join("")}</div></section>
     <section class="cf-box cf-wide"><p class="label">科目</p><div class="chips">${SUBJECTS.filter(s => !f.parts.length || f.parts.includes(s.part)).map(s => chip("subjs", s.id, s.name)).join("")}</div></section>
     <section class="cf-box"><p class="label">状態</p><div class="chips">${CF_STATES.map(([v, l]) => chip("states", v, l)).join("")}</div></section>
@@ -2088,15 +2208,15 @@ function viewCustom() {
   <section class="card cf-run" aria-live="polite"><p class="label">該当する問題</p><p class="big num" id="cf-count">${ids.length}<small>問</small></p>
     <button class="btn primary" data-act="cfStart" ${ids.length ? "" : "disabled"}>${ids.length ? `${Math.min(f.n, ids.length)}問を解く` : "該当する問題がありません"}</button>
     <button class="btn small" data-act="cfClear">条件をすべて外す</button></section>
-  <h2 class="h">プリセット <small class="num">${presets.length} / ${PRESET_MAX}</small></h2>
-  <div class="cf-save"><input id="cf-name" class="select" maxlength="24" placeholder="例: 苦手な第36回" aria-label="プリセットの名前"><button class="btn small" data-act="cfSave">今の条件を保存</button></div>
-  ${presets.length ? `<div class="list">${presets.map(p => `<div class="row slim cf-preset"><button class="row-main linkish" data-act="cfLoad" data-v="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.exams.length ? p.exams.map(e => `第${e}回`).join("・") : "全年度"}・${p.subjs.length ? `${p.subjs.length}科目` : "全科目"}・${p.n}問</small></button><button class="btn small" data-act="cfDel" data-v="${esc(p.id)}" aria-label="${esc(p.name)}を消す">消す</button></div>`).join("")}</div>` : `<p class="empty">よく使う条件を名前をつけて保存できます（この端末に保存）。</p>`}`;
+  <h2 class="h">保存した条件 <small class="num">${presets.length} / ${PRESET_MAX}</small></h2>
+  <div class="cf-save"><input id="cf-name" class="select" maxlength="24" placeholder="例　苦手な第36回" aria-label="保存する条件の名前"><button class="btn small" data-act="cfSave">今の条件を保存</button></div>
+  ${presets.length ? `<div class="list">${presets.map(p => `<div class="row slim cf-preset"><button class="row-main linkish" data-act="cfLoad" data-v="${esc(p.id)}"><b>${esc(p.name)}</b><small>${p.exams.length ? p.exams.map(e => `第${e}回`).join("・") : "全部の回"}・${p.subjs.length ? `${p.subjs.length}科目` : "全科目"}・${p.n}問</small></button><button class="btn small" data-act="cfDel" data-v="${esc(p.id)}" aria-label="${esc(p.name)}を消す">消す</button></div>`).join("")}</div>` : `<p class="empty">よく使う条件に名前を付けて、この端末に保存できます。</p>`}`;
 }
 
 // ---------- V2: 模試の履歴 ----------
 function viewExamHist(limit = 30) {
   const eh = (S.prog.eh || []).slice().reverse().slice(0, limit);
-  if (!eh.length) return `<p class="empty">模試・ミニ模試を採点すると、ここに点数の履歴が残ります（最新30回）。</p>`;
+  if (!eh.length) return `<p class="empty">模試を採点すると、点数が30回分まで残ります。</p>`;
   const d = ms => { const x = new Date(ms); return `${x.getMonth() + 1}/${x.getDate()}`; };
   return `<div class="list ehist">${eh.map(e => `<div class="row slim"><div class="row-main"><b>${esc(e.title)}</b><small>${d(e.at)}・${Math.round(e.dur / 60e3)}分${e.zero ? `・0点の群 ${e.zero}` : ""}</small></div>
     <div class="row-side"><span class="num">${e.score}<small>/${e.total}</small></span>${e.passed == null ? "" : `<span class="ehv ${e.passed ? "ok-t" : "ng-t"}">${e.passed ? "合格圏" : "あと" + Math.max(0, Math.ceil((e.line || 0) - e.score)) + "点"}</span>`}</div></div>`).join("")}</div>`;
@@ -2127,10 +2247,14 @@ function themeRows(list, withSubj) {
   return list.map(({ id, name, subj, n }) => {
     const r = nowRate(S.prog, S.themeQs[id] || []);
     return `<button class="row slim" data-act="theme" data-v="${esc(id)}">
-      <div class="row-main"><b>${esc(name)}</b><small>${withSubj ? `${esc(SUBJ[subj]?.name || "")}・` : ""}${n}問出題・答えた ${r.done}問</small>${bar(r.rate)}</div>
-      <div class="row-side"><span class="num">${pct(r.rate)}</span></div></button>`;
+      <div class="row-main"><b>${ja(name)}</b><small>${withSubj ? `${esc(SUBJ[subj]?.name || "")}・` : ""}${doneText(r, n)}</small>${doneBar(r.done, n)}</div>${CHEV}</button>`;
   }).join("");
 }
+// 解いた割合の細いバー。まだ解いていない時は出さない
+const doneBar = (done, total) => done ? `<span class="bar" role="img" aria-label="解いた割合 ${Math.round(done / total * 100)}%"><span style="width:${Math.max(2, Math.round(done / total * 100))}%"></span></span>` : "";
+// 科目の一覧。パートごとに1枚の面にまとめ、行の間を線で区切る
+const subjSecs = row => ["A", "B", "C"].map(pt => `<section class="part-sec"><h2 class="part-h">パート${pt}</h2><div class="list">${SUBJECTS.filter(s => s.part === pt).map(row).join("")}</div></section>`).join("");
+const doneText = (st, total) => st.done ? `${st.done} / ${total}問・正答率 ${pct(st.rate)}` : `全 ${total}問`;
 const themeList = subj => Object.entries(S.themes).filter(([s]) => !subj || s === subj)
   .flatMap(([s, arr]) => arr.map(t => ({ ...t, subj: s, n: (S.themeQs[t.id] || []).length }))).filter(t => t.n);
 
@@ -2138,17 +2262,16 @@ function viewPast() {
   if (!S.past) return loadingPast();
   const p = S.prog;
   const hasThemes = Object.keys(S.themes).length > 0;
-  const seg = `<div class="chips" role="tablist">${[["exam", "回別"], ["subj", "科目・テーマ"], ...(hasThemes ? [["theme", "頻出テーマ"]] : [])].map(([v, l]) =>
-    `<button class="chip" role="tab" data-act="pastView" data-v="${v}" aria-pressed="${S.pastView === v}">${l}</button>`).join("")}</div>`;
-  const order = `<details class="orderbox" data-fold="order" ${S.foldOpen?.order ? "open" : ""}><summary>並び: <b>${ORDERS.find(o => o[0] === S.order)[1]}</b></summary><div class="chips">${ORDERS.map(([v, l]) =>
-    `<button class="chip" data-act="order" data-v="${v}" aria-pressed="${S.order === v}">${l}</button>`).join("")}</div></details>`;
+  const seg = `<div class="past-head"><div class="chips" role="tablist">${[["subj", "科目"], ["exam", "回ごと"], ...(hasThemes ? [["theme", "テーマ"]] : [])].map(([v, l]) =>
+    `<button class="chip" role="tab" data-act="pastView" data-v="${v}" aria-pressed="${S.pastView === v}">${l}</button>`).join("")}</div>
+    <label class="ordersel">並び<select data-change="order">${ORDERS.map(([v, l]) => `<option value="${v}" ${S.order === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>`;
   let body;
   if (S.pastView === "theme" && hasThemes) {
     const list = themeList(S.themeSubj).sort((a, b) => b.n - a.n);
     body = `<label class="label" for="tsubj">科目で絞る</label>
       <select id="tsubj" class="select" data-change="themeSubj"><option value="">すべての科目</option>${SUBJECTS.map(s => `<option value="${s.id}" ${S.themeSubj === s.id ? "selected" : ""}>${s.name}</option>`).join("")}</select>
       <ol class="rank">${list.slice(0, 40).map((t, i) => `<li><span class="rk num ${i < 3 ? "top" : ""}">${i + 1}</span>${themeRows([t], !S.themeSubj)}</li>`).join("")}</ol>
-      <p class="fine">第29〜38回で、そのテーマが出た問題の数の順です。タップでそのテーマを解きます。</p>`;
+      <p class="fine">第29〜38回でよく出た順です。押すとそのテーマを解きます。</p>`;
   } else if (S.pastView === "exam") {
     const allExams = [];
     for (let e = 38; e >= 29; e--) allExams.push(S.past.exams.find(x => x.exam === e) || { exam: e, missing: true });
@@ -2158,34 +2281,47 @@ function viewPast() {
       const st = nowRate(p, ids);
       return `<button class="row" data-act="startExam" data-v="${ex.exam}">
           <div class="row-main"><b>第${ex.exam}回 <small>${esc(ex.year || "")}</small></b>
-            <small>${ids.length}問${ids.length < 125 ? "（一部欠け）" : ""}・解いた ${st.done}問・合格点 ${ex.pass ?? "—"}点</small></div>
-          <div class="row-side">${bar(st.rate)}<span class="num">${pct(st.rate)}</span></div></button>`;
-    }).join("") + `<p class="fine">本番の形（時間を計って採点）は「模試」から。</p>`;
-  } else {
-    body = SUBJECTS.map(s => {
-      const ids = S.past.questions.filter(q => q.subj === s.id).map(q => q.id), st = nowRate(p, ids), open = S.openSubj === s.id;
-      const th = hasThemes ? themeList(s.id).sort((a, b) => b.n - a.n) : [];
-      return `<div class="row-wrap ${open ? "open" : ""}">
-        <button class="row" data-act="openSubj" data-v="${s.id}" aria-expanded="${open}" ${ids.length ? "" : "disabled"}>
-        <div class="row-main"><b>${s.name}</b><small>パート${s.part}・${ids.length}問・解いた ${st.done}問</small></div>
-        <div class="row-side">${bar(st.rate)}<span class="num">${pct(st.rate)}</span></div>${CHEV}</button>
-        ${open ? `<div class="row-panel"><button class="btn primary" data-act="startSubj" data-v="${s.id}">${s.name}を「${ORDERS.find(o => o[0] === S.order)[1]}」で解く</button>
-          ${th.length ? `<p class="label">テーマを選ぶ（出題の多い順）</p><div class="list">${themeRows(th, false)}</div>` : ""}</div>` : ""}
-      </div>`;
+            <small>全 ${ids.length}問${ids.length < 125 ? "（一部欠け）" : ""}・合格点 ${ex.pass ?? "—"}点</small>${st.done ? `<small>解いた ${st.done}問・正答率 ${pct(st.rate)}</small>` : ""}${doneBar(st.done, ids.length)}</div>${CHEV}</button>`;
     }).join("");
+  } else {
+    // 名前の側を押すとテーマの一覧が開き、右の「解く」ですぐ始まる
+    const item = s => {
+      const ids = S.past.questions.filter(q => q.subj === s.id).map(q => q.id), st = nowRate(p, ids), open = S.openSubj === s.id;
+      const th = open && hasThemes ? themeList(s.id).sort((a, b) => b.n - a.n) : [];
+      return `<div class="row-wrap subj-item ${open ? "open" : ""}"><div class="row">
+        <button class="row-open" data-act="openSubj" data-v="${s.id}" aria-expanded="${open}" ${ids.length ? "" : "disabled"}><span class="row-main"><b>${ja(s.name)}</b><small>${doneText(st, ids.length)}</small>${doneBar(st.done, ids.length)}</span>${CHEV}</button>
+        <button class="btn small tonal" data-act="startSubj" data-v="${s.id}" aria-label="${s.name}を解く" ${ids.length ? "" : "disabled"}>解く</button></div>
+        ${open ? `<div class="row-panel">${th.length ? `<p class="label">テーマを選ぶ（よく出る順）</p><div class="list">${themeRows(th, false)}</div>` : `<p class="fine">テーマはまだありません。</p>`}</div>` : ""}
+      </div>`;
+    };
+    return `${seg}${!hasThemes && Load.failed.has("themes") ? retryBox("よく出るテーマ") : ""}
+      ${subjSecs(item)}`;
   }
-  return `${seg}${S.pastView === "theme" ? "" : order}${!hasThemes && Load.failed.has("themes") ? retryBox("頻出テーマ") : ""}<div class="list">${body}</div>`;
+  return `${seg}${!hasThemes && Load.failed.has("themes") ? retryBox("よく出るテーマ") : ""}${S.pastView === "exam" ? `<p class="fine">時間を計って採点するには「模試」を使います。</p>` : ""}${S.pastView === "theme" ? body : `<div class="list">${body}</div>`}`;
 }
 
+const OX_N = [[10, "10問"], [20, "20問"], [30, "30問"], [0, "全問"]];
 function viewOx() {
-  const has = Object.keys(S.ox).length;
-  return `<p class="lead">○か×で答えます。カードを左右にスワイプしても答えられます（右が○、左が×）。</p>
-  <div class="grid">${SUBJECTS.map(s => {
-    const list = S.ox[s.id] || [], st = nowRate(S.prog, list.map(o => o.id));
-    return `<button class="tile" data-act="oxStart" data-v="${s.id}" ${list.length ? "" : "disabled"}>
-      <b>${s.name}</b><small>${list.length ? `${list.length}問・正答率 ${pct(st.rate)}` : "準備中"}</small>${list.length ? bar(st.rate) : ""}</button>`;
-  }).join("")}</div>
-  ${Load.failed.has("ox") ? retryBox(has ? "一部の科目の一問一答" : "一問一答") : Load.loading.has("ox") && !has ? `<p class="empty">一問一答を読み込み中…</p>` : has ? "" : `<p class="empty">一問一答は準備中です。できた科目から使えるようになります。</p>`}`;
+  const has = Object.keys(S.ox).length, mp = myParts(), pool = oxPool();
+  const load = Load.failed.has("ox") ? retryBox(has ? "一部の科目の一問一答" : "一問一答") : Load.loading.has("ox") && !has ? `<p class="empty">一問一答を読み込み中…</p>` : has ? "" : `<p class="empty">一問一答は準備中です。できた科目から使えるようになります。</p>`;
+  if (!has) return load;
+  const n = oxFilter(S.prog, pool, S.oxState).length, k = S.oxN ? Math.min(S.oxN, n) : n;
+  return `<section class="card ox-run" aria-label="出題の条件">
+    <h2 class="card-h">全科目まとめて出題</h2>
+    <p class="fine ja">${wbr(`受けるパート ${mp.join("・")}の${SUBJECTS.filter(s => mp.includes(s.part) && S.ox[s.id]?.length).length}科目、${pool.length}問から出します。`)}</p>
+    <div class="ox-cond"><p class="label">出す問題</p><div class="chips">${OX_STATES.map(([v, l]) => `<button class="chip" data-act="oxState" data-v="${v}" aria-pressed="${S.oxState === v}">${l}${v === "smart" ? "" : `<small class="num">${oxFilter(S.prog, pool, v).length}</small>`}</button>`).join("")}</div></div>
+    <div class="ox-cond"><p class="label">問題数</p><div class="chips">${OX_N.map(([v, l]) => `<button class="chip" data-act="oxN" data-v="${v}" aria-pressed="${S.oxN === v}">${l}</button>`).join("")}</div></div>
+    <button class="btn primary" data-act="oxStart" ${n ? "" : "disabled"}>${n ? `<span class="num">${k}問を始める</span>` : "この条件の問題はありません"}</button>
+    <p class="fine ja">${wbr("○か×で答えます。カードを右にスワイプすると○、左で×です。")}</p>
+  </section>
+  <h2 class="h">科目を選んで出題</h2>
+  <p class="fine ja">${wbr("上の「出す問題」と「問題数」のまま、その科目だけを出します。")}</p>
+  ${subjSecs(s => {
+    const list = S.ox[s.id] || [], st = oxStats(list), hit = oxFilter(S.prog, list, S.oxState).length, off = !mp.includes(s.part);
+    return `<button class="row ${off ? "is-off" : ""}" data-act="oxStart" data-v="${s.id}" ${hit ? "" : "disabled"}>
+      <span class="row-main"><b>${ja(s.name)}</b><small class="ja">${!list.length ? "準備中" : `${off ? "受けないパート・<wbr>" : ""}<span class="nb">解答済み ${st.done} / ${st.total}問${st.done ? `・</span><wbr><span class="nb">正答率 ${pct(st.rate)}・</span><wbr><span class="nb ${st.wrong ? "ng-t" : ""}">間違い ${st.wrong}問` : ""}</span>${hit ? "" : "・<wbr>この条件の問題はありません"}`}</small>${doneBar(st.done, list.length)}</span>${hit ? CHEV : ""}</button>`;
+  })}
+  ${load}`;
 }
 
 function mockButtons(exam) {
@@ -2195,7 +2331,7 @@ function mockButtons(exam) {
   const pm = ["B", "C"].filter(x => mine.includes(x)).join("");
   if (pm) { const k = pm === "BC" ? "BC" : pm; b.push([pm, `午後 ${pm === "BC" ? "B・C" : pm}パート`, PART_CLOCK[k], PART_TIME[k], n(pm)]); }
   if (mine.length === 3) b.push(["ABC", "通し 全パート", "午前＋午後", PART_TIME.A + PART_TIME.BC, n("ABC")]);
-  return b.map(([v, l, clock, min, cnt]) => `<button class="btn ${v === "ABC" ? "" : "primary"}" data-act="mock" data-v="${exam}" data-part="${v}">${l}　${cnt}問<small class="btn-sub">${clock}・${min}分</small></button>`).join("");
+  return b.map(([v, l, clock, min, cnt]) => `<button class="btn ${v === "ABC" ? "" : "tonal"}" data-act="mock" data-v="${exam}" data-part="${v}">${l}　${cnt}問<small class="btn-sub">${clock}・${min}分</small></button>`).join("");
 }
 
 function viewMock() {
@@ -2203,11 +2339,11 @@ function viewMock() {
   const exams = S.past.exams.slice().sort((a, b) => b.exam - a.exam);
   return `<section class="card mini-card">
     <p class="label">ミニ模試</p><p class="big">${MINI.n}問<small>・${MINI.min}分</small></p>
-    <p class="fine">全部の回から、本番の科目群の割合をまねて選びます${myParts().length < 3 ? `（パート${myParts().join("・")}だけ）` : ""}。すきま時間の力だめしに。</p>
+    <p class="fine">本番と同じ科目群の割合で、全部の回から選びます${myParts().length < 3 ? `（パート${myParts().join("・")}だけ）` : ""}。</p>
     <button class="btn primary" data-act="mini">ミニ模試を始める</button>
   </section>
-  <h2 class="h">本番の形で解く <small>第39回の時間割</small></h2>
-  <p class="fine">午前 Aパート ${PART_CLOCK.A}（${PART_TIME.A}分）、午後 B・Cパート ${PART_CLOCK.BC}（${PART_TIME.BC}分）。時間は残りを数えます。答えと解説は採点のあとで見られます。</p>
+  <h2 class="h">1回分を通して解く <small>第39回の時間割</small></h2>
+  <p class="fine">午前 Aパート ${PART_CLOCK.A}（${PART_TIME.A}分）、午後 B・Cパート ${PART_CLOCK.BC}（${PART_TIME.BC}分）。中断しても時間は進みます。答えと解説は採点のあとで見られます。</p>
   <div class="list">${exams.map(ex => {
     const open = S.openMock === ex.exam;
     return `<div class="row-wrap ${open ? "open" : ""}"><button class="row" data-act="openMock" data-v="${ex.exam}" aria-expanded="${open}">
@@ -2217,33 +2353,31 @@ function viewMock() {
   <h2 class="h">模試の点数の履歴 <small class="num">${(S.prog.eh || []).length}回</small></h2>${viewExamHist(30)}`;
 }
 
-function wrongIdsBy() {
-  const out = {};
-  for (const id of [...allPastIds(), ...allOxIds()]) {
-    const e = S.prog.q[id];
-    if (!(isWrong(e) || e?.u)) continue;
-    const s = subjOf(id); (out[s] ||= { w: [], u: [] })[e.u ? "u" : "w"].push(id);
-  }
+function wrongIdsBy(t) {
+  const out = {}, put = (k, id) => (out[subjOf(id)] ||= { w: [], u: [] })[k].push(id);
+  for (const q of reviewQs(t)) { const e = S.prog.q[q.id]; if (!inParts(q.id)) continue; if (isWrong(e)) put("w", q.id); else if (e?.u) put("u", q.id); }
   return out;
 }
 
+const WRONG_T = [["all", "すべて"], ["q", "過去問"], ["ox", "一問一答"]];
 function viewWrong() {
-  const p = S.prog, qs = S.past?.questions || [], mp = myParts();
-  const by = wrongIdsBy(), all = Object.values(by).flatMap(x => [...x.w, ...x.u]);
-  const nw = Object.values(by).reduce((a, x) => a + x.w.length, 0), nu = Object.values(by).reduce((a, x) => a + x.u.length, 0);
-  return `${viewFocusReview(studySummary(p, qs, now(), mp))}
-  <h2 class="h">反復モード</h2>
-  <section class="card repeat-grid">${filterRows(p, qs, mp, ["最後に不正解だった過去問を集めます。正解すると一覧から外れます。", "☆のふせんと「自信なし」を付けた過去問を集めます。"])}</section>
-  <h2 class="h">科目別の間違い・自信なし</h2>
+  const t = S.wrongT, by = wrongIdsBy(t), all = Object.values(by).flatMap(x => [...x.w, ...x.u]);
+  const nw = Object.values(by).reduce((a, x) => a + x.w.length, 0), nu = all.length - nw;
+  const mix = k => t === "all" ? `過去問 ${reviewIds(k, "q").length}問、一問一答 ${reviewIds(k, "ox").length}問。` : "";
+  return `${viewFocusReview(studySummary(S.prog, S.past?.questions || [], now(), myParts()))}
+  <h2 class="h">くり返し解く</h2>
+  <div class="seg" role="tablist" aria-label="復習する問題の種類">${WRONG_T.map(([v, l]) => `<button role="tab" data-act="wrongT" data-v="${v}" aria-selected="${t === v}">${l}</button>`).join("")}</div>
+  <section class="card repeat-grid">${filterRows(filterDefs(t), [`${mix("wrong")}正解すると一覧から外れます`, `${mix("flag")}☆と「自信なし」を付けた問題です`])}</section>
+  <h2 class="h">科目ごとの間違いと自信なし</h2>
   ${all.length ? `<section class="card wrong-sum"><div class="today-row"><div><p class="label">間違えた</p><p class="big num ng-t">${nw}<small>問</small></p></div>
     <div><p class="label">自信なし</p><p class="big num warn-t">${nu}<small>問</small></p></div></div>
-    <button class="btn" data-act="refs" data-v="${esc(all.join(","))}" data-title="間違いノート">一問一答を含めてぜんぶ解き直す（${all.length}問）</button></section>
+    <button class="btn" data-act="refs" data-v="${esc(all.join(","))}" data-title="間違いノート">全部解く（${all.length}問）</button></section>
   <div class="list">${SUBJECTS.filter(s => by[s.id]).map(s => {
     const x = by[s.id], ids = [...x.w, ...x.u];
     return `<button class="row" data-act="refs" data-v="${esc(ids.join(","))}" data-title="間違いノート ${esc(s.name)}">
-      <div class="row-main"><b>${s.name}</b><small>間違えた ${x.w.length}問・自信なし ${x.u.length}問</small></div>
+      <div class="row-main"><b>${ja(s.name)}</b><small>間違えた ${x.w.length}問・自信なし ${x.u.length}問</small></div>
       <div class="row-side"><span class="go">解き直す</span>${CHEV}</div></button>`;
-  }).join("")}</div>` : `<p class="empty">間違えた問題と「自信がなかった」問題がここに科目別で集まります。解き直して正解すると外れます。</p>`}`;
+  }).join("")}</div>` : `<p class="empty">間違えた問題と、自信なしで答えた問題が科目ごとに集まります。正解すると一覧から外れます。</p>`}`;
 }
 
 // ---------- 用語 ----------
@@ -2265,10 +2399,10 @@ function viewGloss() {
   if (S.glossView === "card") {
     const st = nowRate(S.prog, allGIds());
     return `${seg}<section class="card mini-card"><p class="label">すべての科目から</p><p class="big num">${st.done}<small> / ${S.gloss.length}語 めくった</small></p>
-      <p class="fine">表に用語、タップで裏に意味。「覚えた」は日をあけて、「まだ」は10分後にまた出します。</p>
+      <p class="fine">用語を押すと意味が出ます。「覚えた」は日をあけて、「まだ」は10分後にもう一度出します。</p>
       <button class="btn primary" data-act="gStart" data-n="10">10枚めくる</button></section>
-      <div class="grid">${SUBJECTS.map(s => { const ids = S.gloss.filter(g => g.subj === s.id).map(g => g.id), r = nowRate(S.prog, ids);
-        return `<button class="tile" data-act="gStart" data-v="${s.id}" data-n="20" ${ids.length ? "" : "disabled"}><b>${s.name}</b><small>${ids.length}語・覚えた ${pct(r.rate)}</small>${ids.length ? bar(r.rate) : ""}</button>`; }).join("")}</div>`;
+      ${subjSecs(s => { const ids = S.gloss.filter(g => g.subj === s.id).map(g => g.id), r = nowRate(S.prog, ids);
+        return `<button class="row" data-act="gStart" data-v="${s.id}" data-n="20" ${ids.length ? "" : "disabled"}><span class="row-main"><b>${ja(s.name)}</b><small>全 ${ids.length}語${r.done ? `・覚えた ${pct(r.rate)}` : ""}</small>${doneBar(r.done, ids.length)}</span>${CHEV}</button>`; })}`;
   }
   const sortSeg = `<div class="seg">${[["kana", "あいうえお順"], ["subj", "科目別"]].map(([v, l]) => `<button data-act="glossSort" data-v="${v}" aria-selected="${S.glossSort === v}">${l}</button>`).join("")}</div>`;
   let body = "";
@@ -2279,7 +2413,7 @@ function viewGloss() {
   } else {
     for (const s of SUBJECTS) { const gs = S.gloss.filter(g => g.subj === s.id); if (gs.length) body += `<p class="label kana-h">${s.name}（${gs.length}語）</p>` + gs.map(gRow).join(""); }
   }
-  return `${seg}${sortSeg}<p class="fine">${S.gloss.length}語。タップで意味と、その用語が出た過去問。</p><div class="list">${body}</div>`;
+  return `${seg}${sortSeg}<p class="fine">全 ${S.gloss.length}語。押すと意味と、その用語が出た過去問が出ます。</p><div class="list">${body}</div>`;
 }
 
 function viewGItem(s, it) {
@@ -2318,25 +2452,26 @@ function viewNotes() {
   if (S.noteSubj) {
     const { cards, groups } = noteGroups(S.noteSubj);
     const row = c => `<button class="row" data-act="noteCard" data-v="${esc(c.id)}">
-        <div class="row-main"><b>${esc(c.title)}</b><small>${esc(c.lead || "")}</small></div><div class="row-side">${c.ill ? `<span class="figtag">絵</span>` : c.fig ? `<span class="figtag">図</span>` : ""}<span class="num">${c.rows.length}行</span><span class="readmk">${S.prog.read?.[c.id]?.r ? `✓<span class="sr">読んだ</span>` : ""}</span></div></button>`;
+        <div class="row-main"><b>${ja(c.title)}</b><small>${esc(c.lead || "")}</small></div><div class="row-side">${c.ill ? `<span class="figtag">絵</span>` : c.fig ? `<span class="figtag">図</span>` : ""}<span class="num">${c.rows.length}行</span><span class="readmk">${S.prog.read?.[c.id]?.r ? `✓<span class="sr">読んだ</span>` : ""}</span></div></button>`;
     const body = groups.length
       ? `<nav class="smap" aria-label="この科目の全体図">${groups.map((g, i) => `<button class="smap-i" data-act="secJump" data-v="sec-${i}"><span class="num">${i + 1}</span><b>${esc(g.name)}</b><small>${g.cs.length}枚</small></button>`).join("")}</nav>
         ${groups.map((g, i) => `<section class="ssec" id="sec-${i}"><h2 class="ssec-h"><span class="num">${i + 1}</span>${esc(g.name)}</h2>${g.lead ? `<p class="fine">${esc(g.lead)}</p>` : ""}<div class="list">${g.cs.map(row).join("")}</div></section>`).join("")}`
       : `<div class="list">${cards.map(row).join("")}</div>`;
     return `<button class="back" data-act="noteBack">${svg('<path d="m14 6-6 6 6 6"/>')}科目の一覧</button>
-      <h1 class="title">${SUBJ[S.noteSubj]?.name || ""}</h1>${groups.length ? `<p class="lead">この科目は${groups.length}つのまとまりに分かれます。上から順に見ると、全体のつながりがつかめます。</p>` : ""}${body}`;
+      <h1 class="title">${SUBJ[S.noteSubj]?.name || ""}</h1>${groups.length ? `<p class="fine">この科目は${groups.length}つのまとまりに分かれます。上から順に見ると、全体のつながりがつかめます。</p>` : ""}${body}`;
   }
   const allC = orderedNoteCards(S.notes, myParts()), readN = allC.filter(x => S.prog.read?.[x.card.id]?.r === 1).length;
   if (!allC.length && Load.failed.has("notes")) return `<h1 class="title">まとめ表</h1>${retryBox("まとめ表")}`;
-  const hubC = allC.length ? `<section class="card note-hub"><p class="label">周回の進み具合</p><p class="big num">${readN}<small> / ${allC.length}枚 読んだ</small></p>
+  const hubC = allC.length ? `<section class="card note-hub"><p class="label num">読んだ表 <b>${readN}</b> / ${allC.length}枚</p>
     <span class="bar good" role="img" aria-label="読んだ ${readN} / ${allC.length}枚"><span style="width:${Math.round(readN / allC.length * 100)}%"></span></span>
-    <button class="btn primary" data-act="nextUnreadNote" ${readN < allC.length ? "" : "disabled"}>${readN < allC.length ? `未読の表から続きを読む（残り ${allC.length - readN}枚）` : "すべて読みました"}</button></section>` : "";
-  return `<h1 class="title">まとめ表</h1><p class="lead">表の右の列をかくして、タップで1つずつ確認できます。</p>${hubC}
+    <button class="btn primary" data-act="nextUnreadNote" ${readN < allC.length ? "" : "disabled"}>${readN < allC.length ? `続きを読む<small class="btn-sub">残り ${allC.length - readN}枚</small>` : "すべて読みました"}</button></section>` : "";
+  return `<h1 class="title">まとめ表</h1><p class="fine">表の右の列をかくして、1つずつ思い出せます。</p>${hubC}
   ${Load.failed.has("notes") ? retryBox("一部の科目のまとめ表") : ""}
-  <div class="grid">${SUBJECTS.map(s => {
+  ${subjSecs(s => {
     const cs = S.notes[s.id]?.cards || [], n = cs.length, k = cs.filter(c => S.prog.read?.[c.id]?.r).length;
-    return `<button class="tile" data-act="noteSubj" data-v="${s.id}" ${n ? "" : "disabled"}><b>${s.name}</b><small>${n ? `${n}枚${k ? `・読んだ ${k}枚` : ""}` : "準備中"}</small>${k ? `<span class="bar good" role="img" aria-label="読んだ ${k} / ${n}枚"><span style="width:${Math.round(k / n * 100)}%"></span></span>` : ""}</button>`;
-  }).join("")}</div>`;
+    return `<button class="row" data-act="noteSubj" data-v="${s.id}" ${n ? "" : "disabled"}><span class="row-main"><b>${ja(s.name)}</b>${k ? `<small>読んだ ${k}枚</small><span class="bar good" role="img" aria-label="読んだ ${k} / ${n}枚"><span style="width:${Math.round(k / n * 100)}%"></span></span>` : ""}</span><span class="row-side"><span class="num">${n ? `${n}枚` : "準備中"}</span>${CHEV}</span></button>`;
+  })}
+  ${viewDaily()}`;
 }
 
 function viewCard(c, subj, backAct) {
@@ -2348,12 +2483,13 @@ function viewCard(c, subj, backAct) {
     return `<td class="mask ${on ? "on" : ""}"><button data-act="cell" data-v="${esc(k)}" aria-label="${on ? esc(v) : "かくした答え。タップで見る"}">${on ? esc(v) : "タップで表示"}</button></td>`;
   };
   const ret = backAct === "noteBack" && S.noteReturn && S.noteReturn.cardId === c.id ? S.noteReturn : null;
-  const retry = ret?.themeId ? `data-act="weakRetry" data-v="${esc(ret.themeId)}">この単元を解き直す</button>` : "";
+  const tried = ret?.themeId && nowRate(S.prog, S.themeQs[ret.themeId] || []).done > 0; // 解いていない単元に「弱点」「解き直す」と書かない
+  const retry = ret?.themeId ? `data-act="weakRetry" data-v="${esc(ret.themeId)}">${tried ? "この単元を解き直す" : "この単元を解く"}</button>` : "";
   const retBar = ret ? `<section class="note-return" aria-label="弱点単元からの移動">
-    <p class="label">弱点単元「${esc(ret.themeName || c.title)}」の復習</p>
+    <p class="label">${tried ? "弱点の単元" : "おすすめの単元"}　${esc(ret.themeName || c.title)}</p>
     <div class="note-return-actions">
       ${retry ? `<button class="btn small primary" ${retry}` : refs.length ? `<button class="btn small primary" data-act="refs" data-v="${esc(refs.join(","))}" data-title="${esc(c.title)}">関連過去問を解く（${refs.length}問）</button>` : ""}
-      <button class="btn small" data-act="returnFromNote">${ret.from === "home" ? "弱点へ戻る" : ret.from === "result" ? "復習メニューへ" : "弱点一覧へ戻る"}</button>
+      <button class="btn small" data-act="returnFromNote">${ret.from === "home" ? "ホームへ戻る" : ret.from === "result" ? "復習の一覧へ" : "単元の一覧へ戻る"}</button>
     </div>
   </section>` : "";
   return `${backAct === "peekBack" ? "" : `<button class="back" data-act="${backAct}">${svg('<path d="m14 6-6 6 6 6"/>')}${SUBJ[subj]?.name || "科目の一覧"}</button>`}
@@ -2363,13 +2499,13 @@ function viewCard(c, subj, backAct) {
   <div class="seg"><button data-act="hide" data-v="0" aria-selected="${!S.hide}">ぜんぶ見る</button><button data-act="hide" data-v="1" aria-selected="${S.hide}">右の列をかくす</button></div>
   ${viewIll(c)}${viewFig(c)}${c.fig || c.ill ? `<p class="label">表で確認</p>` : ""}<div class="tablewrap"><table><thead><tr>${c.head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
   <tbody>${c.rows.map((row, r) => `<tr>${row.map((v, j) => cell(r, j, v)).join("")}</tr>`).join("")}</tbody></table></div>
-  ${S.hide ? `<button class="btn small" data-act="revealAll" data-subj="${esc(subj)}" data-v="${esc(c.id)}">かくした所をすべて開く／閉じる</button>` : ""}
+  ${S.hide ? `<button class="btn small" data-act="revealAll" data-subj="${esc(subj)}" data-v="${esc(c.id)}">かくした所をすべて開く・閉じる</button>` : ""}
   ${c.exam.length ? `<section class="nsec"><h2>試験対策の要点</h2><ul>${c.exam.map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}
   ${c.tips?.length ? `<section class="nsec quiet"><h2>覚え方</h2><ul>${c.tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}
   ${retry ? `<button class="btn primary" ${retry}` : ""}
   ${refs.length ? `<button class="btn ${retry ? "" : "primary"}" data-act="refs" data-v="${esc(refs.join(","))}" data-title="${esc(c.title)}">この表で解ける過去問 ${refs.length}問</button>` : ""}
   ${S.prog.read?.[c.id]?.r ? `<button class="readbtn" data-act="noteRead" data-v="${esc(c.id)}" aria-pressed="true">✓ 読んだ</button>` : `<button class="readbtn" data-act="noteRead" data-v="${esc(c.id)}" aria-pressed="false">読んだ印をつける</button>`}
-  ${backAct === "noteBack" ? `<button class="btn ${retry ? "" : "primary"} readnext" data-act="readNext" data-v="${esc(c.id)}">✓ 読んだにして次の未読へ →</button>` : ""}
+  ${backAct === "noteBack" ? `<button class="btn ${retry ? "" : "primary"} readnext" data-act="readNext" data-v="${esc(c.id)}">読んだ印をつけて次の表へ</button>` : ""}
   ${backAct === "noteBack" ? cardNav(c, subj) : ""}`;
 }
 // 同じ科目の前の表・次の表（一覧と同じ順）
@@ -2539,8 +2675,8 @@ function viewPeek() {
 // ---------- 検索 ----------
 function viewSearch() {
   return `<h1 class="title">検索</h1>
-  <div class="searchbox">${svg(ICON.search)}<input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="例: ノーマライゼーション　褥瘡" value="${esc(S.query)}" aria-label="ことばで探す"><button class="sclear" data-act="clearQ" aria-label="検索のことばを消す">${svg('<path d="M7 7l10 10M17 7 7 17"/>')}</button></div>
-  <p class="fine">用語、過去問の問題文・選択肢、一問一答、まとめ表をこの端末の中で探します。ひらがなでも探せます。空白で区切ると、すべてを含む物を探します。</p>
+  <div class="searchbox">${svg(ICON.search)}<input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="例　ノーマライゼーション 褥瘡" value="${esc(S.query)}" aria-label="ことばで探す"><button class="sclear" data-act="clearQ" aria-label="検索のことばを消す">${svg('<path d="M7 7l10 10M17 7 7 17"/>')}</button></div>
+  <p class="fine">用語、過去問、一問一答、まとめ表を探します。ひらがなでも探せます。</p>
   <div id="sres">${myNoteHits()}${searchResults()}</div>`;
 }
 function updateSearch() { const el = document.getElementById("sres"); if (el) el.innerHTML = myNoteHits() + searchResults(); }
@@ -2551,14 +2687,15 @@ function snippet(text, ws, len = 60) {
   return (s > 0 ? "…" : "") + esc(part) + (s + len < t.length ? "…" : "");
 }
 
+const WORDS = ["認知症", "褥瘡", "ICF", "成年後見", "誤嚥"]; // 何も入れていない時に出す言葉
 function searchResults() {
   const ws = terms(S.query);
-  if (!ws.length) return "";
+  if (!ws.length) return `<h2 class="h">言葉の例</h2><div class="chips words">${WORDS.map(w => `<button class="chip" data-act="word" data-v="${w}">${w}</button>`).join("")}</div>`;
   const past = S.past ? S.past.questions.filter(q => hit(q.stem + " " + q.choices.join(" ") + " " + (S.caseById[q.case]?.text || ""), ws)) : [];
-  const ox = Object.values(S.oxById).filter(o => hit(o.q + " " + (o.exp || "") + " " + (o.tag || ""), ws));
+  const ox = Object.values(S.oxById).filter(o => hit(`${o.q} ${o.exp} ${o.tip} ${o.tag}`, ws));
   const notes = Object.values(S.notes).flatMap(n => n.cards.map(c => ({ c, subj: n.subj }))).filter(({ c }) => hit([c.title, c.lead, ...c.point, ...c.exam, ...c.head, ...c.rows.flat(), ...(c.tips || [])].join(" "), ws));
   const gl = S.gloss.filter(g => hit(g.term + " " + g.yomi + " " + g.def + " " + (g.hint || ""), ws));
-  if (!past.length && !ox.length && !notes.length && !gl.length) return `<p class="empty">「${esc(S.query)}」は見つかりませんでした。ことばを短くするか、ひらがなで試してください。</p>`;
+  if (!past.length && !ox.length && !notes.length && !gl.length) return `<p class="empty">「${esc(S.query)}」は見つかりませんでした。言葉を短くするか、ひらがなで試してください。空白で区切ると、すべてを含む物を探します。</p>`;
   const sec = (title, n, inner, all) => n ? `<h2 class="h">${title} <small class="num">${n}件</small></h2>${all || ""}<div class="list">${inner}</div>` : "";
   return sec("用語", gl.length, gl.slice(0, 20).map(g => `<button class="row slim" data-act="refs" data-v="${esc(g.id)}" data-title="用語カード"><div class="row-main"><b>${esc(g.term)} <small>${esc(g.yomi)}</small></b><small>${esc(g.def)}</small></div>${CHEV}</button>`).join(""))
     + sec("まとめ表", notes.length, notes.slice(0, 20).map(({ c, subj }) => `<button class="row slim" data-act="openNote" data-subj="${esc(subj)}" data-v="${esc(c.id)}"><div class="row-main"><b>${esc(c.title)}</b><small>${esc(SUBJ[subj]?.name || "")}・${c.rows.length}行</small></div>${CHEV}</button>`).join(""))
@@ -2573,7 +2710,7 @@ function predLine() {
   const data = { ...S.prog.pred }, live = pred();
   if (live?.ready && !countHold(live)) data[dayKey(now())] = [live.score, now()]; // 今日は今の予測を出す（出題数が分からない時は出さない）
   const ks = Object.keys(data).sort().slice(-30);
-  if (ks.length < 2) return `<p class="empty">予測点が2日分たまると、ここに線で出ます。</p>`;
+  if (ks.length < 2) return `<p class="empty">2日分の予測点がたまるとグラフが出ます。</p>`;
   const vs = ks.map(k => data[k][0]), pass = S.latest?.pass ?? null, total = 125; // 合格点が分からなければ線を引かない
   const ref = pass == null ? vs : [...vs, pass];
   const lo = Math.max(0, Math.min(...ref) - 10), hi = Math.min(total, Math.max(...ref) + 10);
@@ -2592,10 +2729,10 @@ function predLine() {
 
 function viewBackup() {
   const r = S.bkParse, sa = standalone();
-  return `<details class="note-fold bkbox" data-fold="bk" ${S.foldOpen?.bk ? "open" : ""}><summary>記録の控え（書き出し・読み込み）</summary>
+  return `<details class="note-fold bkbox" data-fold="bk" ${S.foldOpen?.bk ? "open" : ""}><summary>書き出しと読み込み</summary>
     <p class="fine">${esc(backupNote(sa))}</p>
     <div class="btnrow"><button class="btn small" data-act="bkDownload">ファイルに書き出す（.json）</button><button class="btn small" data-act="bkCopy">文字でコピー</button></div>
-    <label class="label" for="bk-in">控えを読み込む（ファイルを選ぶか、文字を貼り付け）</label>
+    <label class="label" for="bk-in">控えの読み込み</label><p class="fine">ファイルを選ぶか、控えの文字を貼り付けます。</p>
     <input type="file" id="bk-file" accept=".json,application/json,text/plain">
     <textarea id="bk-in" class="memo-in" rows="3" placeholder="控えの文字を貼り付け">${esc(S.bkText || "")}</textarea>
     <button class="btn small" data-act="bkPreview">中身を確認する</button>
@@ -2619,28 +2756,29 @@ function viewStats() {
     const o = S.oxById[id]; if (o) return `一問一答　${esc(o.q.slice(0, 40))}…`;
     const g = S.gById[id]; return g ? `用語　${esc(g.term)}` : esc(id);
   };
-  const pr = pred(), vd = verdict(pr, mp);
+  const pr = pred();
   const syncText = syncMessage({ localOk: S.localOk, mode: S.mode, sync: S.sync, standalone: standalone() });
   const isDefaultDate = sum.examDate === DEFAULT_EXAM_DATE;
+  const syncCls = !S.localOk ? "error" : S.mode === "user" ? S.sync : "local", syncWarn = ["error", "full", "slow"].includes(syncCls); // 困った時だけ上に出し、ふだんは控えの所に出す
+  const syncLine = `<p class="sync ${syncCls}">${syncText}</p>`;
   return `<h1 class="title">分析</h1>
-  <p class="sync ${!S.localOk ? "error" : S.mode === "user" ? S.sync : "local"}">${syncText}</p>${viewBackup()}
-  <section class="card weakness-card" id="weakness-section">
-    <div class="sec-head"><h2 class="card-h">弱点の単元</h2>${wk ? `<span class="badge plain num">${wk.mode === "history" ? `${wk.historyCount}単元` : "重要頻出単元"}</span>` : ""}</div>
-    <p class="fine">${wk?.mode === "history" ? "正答率が低い単元と、不正解が多い単元です" : "解いた問題が少ないので、出題の多い単元を表示しています"}</p>
+  ${syncWarn ? syncLine : ""}
+  ${S.past ? viewPredict(pr) + viewSignals(pr) : ""}
+  <section class="weakness-card" id="weakness-section">
+    <div class="sec-head"><h2 class="card-h">${wk?.mode === "history" ? "弱点の単元" : "おすすめの単元"}</h2>${wk?.mode === "history" ? `<span class="badge plain num">${wk.historyCount}単元</span>` : ""}</div>
+    <p class="fine">${wk?.mode === "history" ? "正答率が低い単元と、不正解が多い単元です" : "過去の試験でよく出た単元です"}</p>
     ${wk?.weakSubjects?.length ? `<div class="weak-subjs"><p class="label">正答率が低い科目</p><div class="chips">${wk.weakSubjects.slice(0, 4).map(s => `<button class="chip" data-act="startSubjWeak" data-v="${esc(s.id)}">${esc(s.name)} ${pct(s.accuracyRate)}</button>`).join("")}</div></div>` : ""}
     ${wk ? viewWeaknessItems(wk.items, "stats") : loadingPast()}
   </section>
-  <h2 class="h" id="subject-progress">全13科目の達成率と正答率</h2>
+  <h2 class="h" id="subject-progress">科目ごとの進み具合</h2>
   <div class="card subj-stats">
-    ${figs([["解答率", pct(sum.attemptRate), `${sum.answered} / ${sum.total}問`], ["正答率", pct(sum.accuracyRate), `${sum.ok} / ${sum.answered}問`], ["今日の目安", `${sum.dailyTarget}問`, `残り${sum.leftForPace}日`]])}
+    ${figs([["解いた割合", pct(sum.attemptRate), `${sum.answered} / ${sum.total}問`], ["正答率", pct(sum.accuracyRate), `${sum.ok} / ${sum.answered}問`], ["今日の目安", `${sum.dailyTarget}問`, `残り${sum.leftForPace}日`]])}
     ${viewSubjectProgress(sum.subjects)}
-    <p class="fine">バーは達成率（解いた問題の割合）です。正答率が6割未満の科目は数字に色を付けています。科目を選ぶと、その科目の演習を始めます。</p>
+    <p class="fine">バーは解いた問題の割合です。正答率が6割未満の科目は数字に色が付きます。科目を押すと、その科目の問題を始めます。</p>
   </div>
   <h2 class="h">予測点の移り変わり</h2>
   <div class="card">${predLine()}</div>
   <h2 class="h">模試の点数の履歴</h2>${viewExamHist(5)}
-  ${vd?.kind === "hold" ? `<p class="fine">${mp.length < 3 ? `受けるパート ${mp.join("・")} の` : "総合の"}判定は保留です（${HOLD_WHY[vd.why] || "合格点が不明"}）。</p>` : ""}
-  ${pr?.ready ? `<div class="parts3">${["A", "B", "C"].map(pt => { const x = pr.parts[pt]; return `<div class="pp ${mp.includes(pt) ? (x.ok == null ? "" : x.ok ? "ok" : "ng") : "off"}"><span class="pp-name">パート${pt}</span>${partNum(x, true, countHold(pr, pt))}${countHold(pr, pt) ? `<span class="pp-v">判定保留</span>` : `<span class="pp-s">点数 ${mark(x.reach, "届く", "届かない")}</span><span class="pp-s">全群 ${x.allGroups ? '<span class="ok-t">得点あり</span>' : '<span class="ng-t">0点・未着手</span>'}</span>`}</div>`; }).join("")}</div><p class="fine">第39回の目安（パートの基準点は第38回の公式）。</p>` : ""}
   ${viewMyNotes()}
   <h2 class="h">最近30日の解いた数 <small class="num">合計 ${total}問</small></h2>
   <div class="days" role="img" aria-label="最近30日の解いた数。合計${total}問">
@@ -2648,20 +2786,22 @@ function viewStats() {
     ${days.map(([d, n], i) => `<div class="day ${i === 29 ? "is-today" : ""}" title="${d.getMonth() + 1}/${d.getDate()} ${n}問"><span style="height:${n / max * 100}%"></span></div>`).join("")}
   </div>
   <div class="days-axis num"><span>${days[0][0].getMonth() + 1}/${days[0][0].getDate()}</span><span>今日</span></div>
-  <h2 class="h">要復習（ふせん） <small class="num">${flags.length}</small></h2>
-  ${flags.length ? `<button class="btn" data-act="refs" data-v="${esc(flags.join(","))}" data-title="要復習（ふせん）">ふせんをまとめて解く</button><ul class="flags">${flags.map(id => `<li><button data-act="refs" data-v="${esc(id)}" data-title="要復習（ふせん）">${flagLabel(id)}</button></li>`).join("")}</ul>` : `<p class="empty">問題の画面の ☆ を押すと、ここに集まります。</p>`}
+  <h2 class="h">あとで見直す問題 <small class="num">${flags.length}</small></h2>
+  ${flags.length ? `<button class="btn" data-act="refs" data-v="${esc(flags.join(","))}" data-title="あとで見直す問題">まとめて解く</button><ul class="flags">${flags.map(id => `<li><button data-act="refs" data-v="${esc(id)}" data-title="あとで見直す問題">${flagLabel(id)}</button></li>`).join("")}</ul>` : `<p class="empty">問題の画面の ☆ を押すと、ここに集まります。</p>`}
   <h2 class="h">設定</h2>
   <div class="setting"><span>試験日</span><div class="exam-editor-row"><input id="set-exam-date" class="select" type="date" value="${esc(sum.examDate)}" min="2025-01-01" max="2099-12-31"><button class="btn small primary" data-act="saveExamDate" data-src="set-exam-date">保存</button>${isDefaultDate ? "" : `<button class="btn small" data-act="resetExamDate">第39回に戻す</button>`}</div></div>
   <p class="fine">試験日はこの端末に保存され、記録の控えにも入ります。</p>
   <div class="setting"><span>受けるパート</span><div class="chips">${["A", "B", "C"].map(pt => `<button class="chip" data-act="part" data-v="${pt}" aria-pressed="${mp.includes(pt)}">パート${pt}</button>`).join("")}</div></div>
-  <p class="fine">去年までにパート合格した人は、受けるパートだけを選ぶと、演習・今日の目安・模試がそのパートだけになります。</p>
+  <p class="fine">去年までにパート合格した人は、受けるパートだけを選ぶと、問題、今日の目安、模試がそのパートだけになります。</p>
   <div class="setting"><span>文字の大きさ</span><div class="seg">${["小", "中", "大", "特大"].map((l, i) => `<button data-act="font" data-v="${i}" aria-selected="${(p.settings.font ?? 1) === i}">${l}</button>`).join("")}</div></div>
   <div class="setting"><span>画面の明るさ</span><div class="seg">${LOOKS.map(([v, l]) => `<button data-act="look" data-v="${v}" aria-selected="${look === v}">${l}</button>`).join("")}</div></div>
   <p class="fine">「自動」は、スマホやパソコンのダークモードの設定に合わせます。選んだ明るさは、この端末だけに覚えます。</p>
   <div class="setting"><span>1日の目標</span><div class="seg"><button data-act="goalMode" data-v="auto" aria-selected="${!sum.manual}">自動 ${sum.autoDaily}問</button><button data-act="goalMode" data-v="manual" aria-selected="${sum.manual}">自分で決める</button></div></div>
   ${sum.manual ? `<div class="setting"><span></span><div class="stepper"><button data-act="goal" data-v="-5" aria-label="目標を5問減らす">−</button><b class="num">${p.settings.goal || 20}問</b><button data-act="goal" data-v="5" aria-label="目標を5問増やす">＋</button></div></div>` : ""}
-  <h2 class="h">記録の書き出し（控え）</h2>
-  <p class="fine">今の記録を文字にして、コピーしてメモなどに残せます。控えの読み込みは、この画面の上の「記録の控え」で行います。</p>
+  <h2 class="h">記録の控え</h2>
+  ${syncWarn ? "" : syncLine}
+  ${viewBackup()}
+  <p class="fine">今の記録を文字で出して、コピーすることもできます。</p>
   <div class="io">
     <button class="btn" data-act="export">書き出す</button>
     ${S.exportText ? `<button class="btn" data-act="copy">コピーする</button>` : ""}
@@ -2670,7 +2810,7 @@ function viewStats() {
   <h2 class="h">記録を消す</h2>
   ${RO() ? `<p class="fine">このタブは見るだけなので消せません。</p><button class="btn" disabled>記録をすべて消す…</button>`
     : S.mode === "pending" ? `<p class="fine">記録を読み込んでいる間（最長10秒）は消せません。読み込みが終わると押せます。</p><button class="btn" disabled>記録をすべて消す…</button>`
-    : S.confirmReset ? `<div class="confirm"><p>解いた回数・復習の予定・ふせん・メモ・読んだ印・予測点・日ごとの数・途中の答えを、すべての端末で消します。元に戻せません。</p><p class="fine">ほかの端末で、消したことがまだ届いていない間に答えた分も、届いた時に消えます。</p><div class="io"><button class="btn danger" data-act="reset">消す</button><button class="btn" data-act="resetCancel">やめる</button></div></div>`
+    : S.confirmReset ? `<div class="confirm"><p>解いた回数・復習の予定・☆の印・メモ・読んだ印・予測点・日ごとの数・途中の答えを、すべての端末で消します。元に戻せません。</p><p class="fine">ほかの端末で、消したことがまだ届いていない間に答えた分も、届いた時に消えます。</p><div class="io"><button class="btn danger" data-act="reset">消す</button><button class="btn" data-act="resetCancel">やめる</button></div></div>`
     : `<button class="btn" data-act="resetAsk">記録をすべて消す…</button>`}
   <p class="fine">過去問は公益財団法人 社会福祉振興・試験センターが公表した問題です（第31回の一部は公開サイトの写し）。解説・一問一答・まとめ表・テーマ分けはこのアプリ独自のもので、試験センターとは関係ありません。</p>`;
 }
@@ -2687,11 +2827,12 @@ function viewSession(s) {
     timer = `<span class="timer num ${rest != null && rest < 0 ? "over" : ""}" id="timer">${rest != null ? (rest < 0 ? "時間切れ" : "残り " + fmtTime(rest)) : fmtTime(now() - s.start)}</span>`;
   }
   const head = `<header class="sbar">
-    <button class="iconbtn" data-act="close" aria-label="やめる（ここまでの記録は残ります）">${svg('<path d="M6 6l12 12M18 6 6 18"/>')}</button>
-    <div class="sprog"><span class="stitle">${esc(s.title)}</span><span class="num">${s.i + 1} / ${s.items.length}</span>${timer}<span class="track"><span style="width:${(s.i + 1) / s.items.length * 100}%"></span></span></div>
-    <button class="iconbtn star ${e?.flag ? "on" : ""}" data-act="flag" aria-pressed="${!!e?.flag}" aria-label="ふせん（要復習）" title="要復習（ふせん）">${svg('<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>')}</button>
+    <button class="sclose" data-act="close" aria-label="${S.stack.length > 1 ? "前の画面にもどる" : "中断する。途中まで保存します"}">${S.stack.length > 1 ? "もどる" : "中断"}</button>
+    <div class="sprog"><span class="stitle">${esc(s.title)}</span><span class="sprog-n num"><b>${s.i + 1}</b> / ${s.items.length}</span>${timer}<span class="track"><span style="width:${(s.i + 1) / s.items.length * 100}%"></span></span></div>
+    <span class="sbar-r"><button class="iconbtn" data-act="navSheet" aria-expanded="${!!S.navOpen}" aria-label="問題一覧" title="問題一覧（G）">${svg(ICO.list)}</button><button class="iconbtn star ${e?.flag ? "on" : ""}" data-act="flag" aria-pressed="${!!e?.flag}" aria-label="あとで見直す（☆）" title="あとで見直す（☆）">${svg('<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>')}</button></span>
   </header>`;
-  if (it.t === "g") return head + viewGItem(s, it);
+  const sheet = S.navOpen ? `<div class="sheet-back" data-act="navSheet"></div><div class="sheet" role="dialog" aria-label="問題一覧">${navGrid(s)}<button class="btn" data-act="navSheet">閉じる${kbd("Esc")}</button></div>` : "";
+  if (it.t === "g") return head + viewGItem(s, it) + sheet;
   const body = it.t === "ox" ? viewOxItem(s, it) : viewQ(s, it);
   const answered = s.ans[it.id] != null;
   const last = s.i === s.items.length - 1;
@@ -2702,17 +2843,12 @@ function viewSession(s) {
   const blankN = s.mode === "exam" && last ? s.items.filter(x => s.ans[x.id] == null && !allRight(x)).length : 0; // 結果の画面の「答えなかった問題」と同じ数え方
   const prev = s.i > 0 ? `<button class="btn prev" data-act="prev" aria-label="前の問題へ">${svg('<path d="m14 6-6 6 6 6"/>')}</button>` : "";
   // 一問一答の答える前は、カードの外に控えめな「前の問題へ」（カードの上はスワイプで答えるので置かない）
-  if (it.t === "ox" && !answered) return head + `<div class="sbody ${fresh}" id="sbody">${body}${s.i > 0 ? `<button class="btn small oxprev" data-act="prev">${svg('<path d="m14 6-6 6 6 6"/>')}前の問題へ</button>` : ""}</div><footer class="sfoot oxbtns">
+  if (it.t === "ox" && !answered) return head + `<div class="sbody ${fresh}" id="sbody">${body}<div class="qtools">${preUnsureBtn(it.id)}${s.i > 0 ? `<button class="toggle oxprev" data-act="prev">${svg(ICO.back)}前の問題へ</button>` : ""}</div></div><footer class="sfoot oxbtns">
       <button class="oxbtn x" data-act="ox" data-v="0" aria-label="×（間違い）">${svg('<path d="M6 6l12 12M18 6 6 18"/>', "oxi")}</button>
-      <button class="oxbtn o" data-act="ox" data-v="1" aria-label="○（正しい）">${svg('<circle cx="12" cy="12" r="7.5"/>', "oxi")}</button></footer>`;
-  const ok = answered && s.mode !== "exam" ? itemOk(it, s.ans[it.id]) : null;
-  const foot = `<footer class="sfoot ${fresh}">
-    ${prev}
-    ${ok != null ? `<span class="fverdict ${ok ? "ok" : "ng"}" role="status">${ok ? "○ 正解" : "× 不正解"}</span>` : ""}
-    <button class="btn primary next" data-act="next" ${canNext ? "" : "disabled"}>${answered || s.mode === "exam" ? nextLabel : "答えを選んでください"}${blankN ? `<small class="btn-sub">未回答 ${blankN}問</small>` : ""}</button></footer>`;
-  const navBtn = `<button class="btn small navbtn" data-act="navSheet" aria-expanded="${!!S.navOpen}">問題一覧（G）</button>`;
-  const sheet = S.navOpen ? `<div class="sheet-back" data-act="navSheet"></div><div class="sheet" role="dialog" aria-label="問題一覧">${navGrid(s)}<button class="btn" data-act="navSheet">閉じる（Esc）</button></div>` : "";
-  return head + navBtn + `<div class="sbody ${fresh}" id="sbody">${body}</div>` + foot + sheet;
+      <button class="oxbtn o" data-act="ox" data-v="1" aria-label="○（正しい）">${svg('<circle cx="12" cy="12" r="7.5"/>', "oxi")}</button></footer>${sheet}`;
+  const foot = `<footer class="sfoot">
+    ${prev}${canNext ? `<button class="btn primary next" data-act="next">${nextLabel}${blankN ? `<small class="btn-sub">未回答 ${blankN}問</small>` : ""}</button>` : `<p class="foot-hint">選択肢を押すと答え合わせをします</p>`}</footer>`;
+  return head + `<div class="sbody ${fresh}" id="sbody">${body}</div>` + foot + sheet;
 }
 
 // 答えたあとの道具: 自信なし・メモ・履歴
@@ -2720,8 +2856,8 @@ function afterTools(s, id) {
   const e = S.prog.q[id], m = S.draft?.id === id ? S.draft.text : S.prog.memos?.[id]?.t || "";
   const hist = (e?.h || []).slice().reverse().map(v => { const d = new Date(histMs(v)); return `<li class="${v % 2 ? "ok" : "ng"}"><span>${v % 2 ? "○" : "×"}</span>${d.getMonth() + 1}/${d.getDate()}</li>`; }).join("");
   return `<div class="tools">
-    <button class="btn small unsure ${e?.u ? "on" : ""}" data-act="unsure" aria-pressed="${!!e?.u}">${e?.u ? "自信なしにしました（10分後に復習）" : "自信がなかった（復習に回す）"}</button>
-    <div class="hist"><p class="label">この問題のあなたの記録　${e?.n || 0}回中 ${e?.c || 0}回正解</p>${hist ? `<ol class="hlist">${hist}</ol>` : ""}</div>
+    <button class="toggle unsure" data-act="unsure" aria-pressed="${!!e?.u}"><span class="tick" aria-hidden="true"></span>自信がなかった${e?.u ? "<small>10分後に復習へ出します</small>" : ""}</button>
+    <div class="hist"><p class="label">この問題の記録　${e?.n || 0}回中 ${e?.c || 0}回正解</p>${hist ? `<ol class="hlist">${hist}</ol>` : ""}</div>
     <label class="label" for="memo">自分のメモ</label>
     <textarea id="memo" class="memo-in" rows="2" maxlength="${MEMO_MAX}" placeholder="覚え方や、間違えた理由を自分の言葉で" data-id="${esc(id)}">${esc(m)}</textarea>
   </div>`;
@@ -2741,6 +2877,11 @@ function viewAI(q) {
   </section>`;
 }
 
+// 答える前に「自信なし」を付けておくボタン（過去問と一問一答で共用）
+const preUnsureBtn = id => `<button class="toggle unsure-pre" data-act="preUnsure" aria-pressed="${S.preUnsure === id}"><span class="tick" aria-hidden="true"></span>自信なしで答える${kbd("U")}</button>`;
+// 関連の行（過去問と一問一答で共用）。表は覗き見で開いて問題に戻れる。用語はその場で開く
+const noteRow = n => `<button class="row slim" data-act="peek" data-subj="${esc(n.subj)}" data-v="${esc(n.id)}"><div class="row-main"><small>まとめ表</small><b class="ja">${wbr(n.title)}</b></div>${CHEV}</button>`;
+const termRow = g => `<details class="gpeek" data-fold="g:${esc(g.id)}" ${S.foldOpen?.["g:" + g.id] ? "open" : ""}><summary><div class="row-main"><small>用語</small><b class="ja">${wbr(g.term)}</b></div>${CHEV}</summary><div class="gpeek-body"><p>${ja(g.def)}</p>${g.hint ? `<p class="fine">${ja(g.hint)}</p>` : ""}</div></details>`;
 function viewRelated(q) {
   const ox = (S.oxRef[q.id] || []).filter(id => S.oxById[id]);
   const notes = S.noteRef[q.id] || [];
@@ -2748,14 +2889,15 @@ function viewRelated(q) {
   const pickSame = same.slice().sort((a, b) => S.qById[b].exam - S.qById[a].exam).slice(0, 3);
   const terms = (S.gRef[q.id] || []).map(id => S.gById[id]).filter(Boolean).slice(0, 5);
   if (!ox.length && !notes.length && !same.length && !terms.length) return "";
-  return `<section class="related"><p class="label">この問題に関係するもの</p>
-    ${notes.map(n => `<button class="row slim" data-act="peek" data-subj="${esc(n.subj)}" data-v="${esc(n.id)}"><div class="row-main"><small>まとめ表</small><b>${esc(n.title)}</b></div>${CHEV}</button>`).join("")}
-    ${terms.map(g => `<details class="gpeek" data-fold="g:${esc(g.id)}" ${S.foldOpen?.["g:" + g.id] ? "open" : ""}><summary><div class="row-main"><small>用語</small><b>${esc(g.term)}</b></div>${CHEV}</summary><div class="gpeek-body"><p>${esc(g.def)}</p>${g.hint ? `<p class="fine">${esc(g.hint)}</p>` : ""}</div></details>`).join("")}
-    ${ox.length ? `<button class="row slim" data-act="refs" data-v="${esc(ox.join(","))}" data-title="関係する一問一答" data-nested="1"><div class="row-main"><small>一問一答</small><b>関係する一問一答 ${ox.length}問を解く</b></div>${CHEV}</button>` : ""}
+  const kinds = [notes.length && "まとめ表", terms.length && "用語", ox.length && "一問一答", same.length && "同じテーマの過去問"].filter(Boolean).join("、");
+  return `<details class="more" data-fold="rel" ${S.foldOpen?.rel ? "open" : ""}><summary><span class="row-main"><b>関連</b><small>${kinds}</small></span>${CHEV}</summary><div class="related">
+    ${notes.map(noteRow).join("")}
+    ${terms.map(termRow).join("")}
+    ${ox.length ? `<button class="row slim" data-act="refs" data-v="${esc(ox.join(","))}" data-title="関係する一問一答" data-nested="1"><div class="row-main"><small>一問一答</small><b>${ox.length}問を解く</b></div>${CHEV}</button>` : ""}
     ${same.length ? `<p class="label">同じテーマの過去問「${esc(S.themeById[th]?.name || "")}」</p>
       ${pickSame.map(id => { const x = S.qById[id], e = S.prog.q[id]; return `<button class="row slim" data-act="refs" data-v="${esc(id)}" data-title="同じテーマの過去問" data-nested="1"><div class="row-main"><small>第${x.exam}回 問題${x.no}${e?.n ? (lastOk(e) ? "・前回○" : "・前回×") : ""}</small><span>${esc(x.stem.slice(0, 44))}${x.stem.length > 44 ? "…" : ""}</span></div>${CHEV}</button>`; }).join("")}
       ${same.length > 3 ? `<button class="btn small" data-act="refs" data-v="${esc(same.join(","))}" data-title="${esc(S.themeById[th]?.name || "同じテーマ")}" data-nested="1">同じテーマをまとめて解く（${same.length}問）</button>` : ""}` : ""}
-  </section>`;
+  </div></details>`;
 }
 
 function viewQ(s, it) {
@@ -2771,41 +2913,45 @@ function viewQ(s, it) {
     const no = i + 1, right = q.ans.length === 0 || q.ans.includes(no), mine = chosen === no;
     const cls = reveal ? (right ? "right" : mine ? "wrong" : "") : mine ? "picked" : "";
     const mark = reveal ? (right ? '<span class="mk ok">○ 正答</span>' : mine ? '<span class="mk ng">× 選んだ答え</span>' : "") : "";
-    const w = reveal && Array.isArray(x?.why) && typeof x.why[i] === "string" && x.why[i] ? `<span class="why">${esc(x.why[i])}</span>` : "", k = `${q.id}:${no}`; // why が配列でない解説は出さない
+    const w = reveal && Array.isArray(x?.why) && typeof x.why[i] === "string" && x.why[i] ? `<span class="why">${ja(x.why[i])}</span>` : "", k = `${q.id}:${no}`; // why が配列でない解説は出さない
     // 正答と選んだ答えの解説は開いたまま。ほかはたたんで、タップで開く（開いた物は描き直しても閉じない）
     const why = !w || right || mine ? w : `<details class="note-fold why-fold" data-why="${esc(k)}" ${S.whyOpen[k] ? "open" : ""}><summary>解説を見る</summary>${w}</details>`;
-    const t = reveal ? "div" : "span", inner = `<span class="cno num">${no}</span><${t} class="ctext">${c ? esc(c) : `図の ${no}`}${mark}${why}</${t}>`; // details は span の中にも入れられない
+    const t = reveal ? "div" : "span", inner = `<span class="cno num">${no}</span><${t} class="ctext">${c ? ja(c) : `図の ${no}`}${mark}${why}</${t}>`; // details は span の中にも入れられない
     // 答えた後は押せないので div（button の中に details は入れられない）
     const el = !reveal && (s.elim?.[q.id] || []).includes(no);
     return reveal ? `<li><div class="choice ${cls} ${mine ? "mine" : ""}">${inner}</div></li>`
-      : `<li class="choice-row ${el ? "elim" : ""}"><button class="choice ${cls} ${mine ? "mine" : ""}" data-act="choose" data-v="${no}" aria-pressed="${mine}">
-      ${inner}</button><button class="elim-btn" data-act="elim" data-v="${no}" aria-pressed="${el}" aria-label="選択肢${no}に消去線（Shift+${no}）" title="消去線（Shift+${no}）">${el ? "戻す" : "×消す"}</button></li>`;
+      : `<li class="choice-row ${cls} ${el ? "elim" : ""}"><button class="choice ${cls} ${mine ? "mine" : ""}" data-act="choose" data-v="${no}" aria-pressed="${mine}">
+      ${inner}</button><button class="elim-btn" data-act="elim" data-v="${no}" aria-pressed="${el}" aria-label="選択肢${no}を${el ? "戻す" : "消す"}" title="選択肢${no}を${el ? "戻す" : "消す"}（Shift+${no}）">${svg(el ? ICO.again : ICO.x)}</button></li>`;
   }).join("");
   let fb = "";
   if (reveal) {
     const ok = isCorrect(q, chosen);
-    fb = `<div class="verdict ${ok ? "ok" : "ng"}" role="status"><span class="sym" aria-hidden="true">${ok ? "○" : "×"}</span><b>${ok ? "正解" : "不正解"}</b><span>${!q.ans.length ? "全員正解の問題です" : ok ? `${chosen} を選びました` : `選んだ答え ${chosen} ／ 正答 ${q.ans.join("・")}`}</span></div>
+    // 正誤 → 正しい答え → 要点を、1つの面にこの順で出す
+    const ans = q.ans.length ? `<div class="ans"><p class="label">正しい答え${q.ans.length > 1 ? "（どちらも正解）" : ""}</p>${q.ans.map(n => `<p class="ans-t"><span class="cno num">${n}</span><b>${q.choices[n - 1] ? ja(q.choices[n - 1]) : `図の ${n}`}</b></p>`).join("")}</div>` : "";
+    fb = `<section class="judge" aria-label="答え合わせ"><div class="verdict ${ok ? "ok" : "ng"}" role="status"><span class="sym" aria-hidden="true">${ok ? "○" : "×"}</span><b>${ok ? "正解" : "不正解"}</b>${!q.ans.length ? "<span>全員正解の問題です</span>" : ok ? "" : `<span class="picked-no">選んだ答え ${chosen}</span>`}</div>
+      ${ans}${exp === undefined ? `<p class="fine core">解説を読み込み中…</p>` : x ? (x.point ? `<div class="exp core"><p class="point"><span class="label">要点</span>${ja(x.point)}</p></div>` : "")
+        : Load.expFailed.has(q.subj) ? `<div class="core"><p class="fine">解説を読み込めませんでした。電波の良い所で、もう一度読み込んでください。</p><button class="btn small" data-act="retryLoad">もう一度読み込む</button></div>` : `<p class="fine core">この問題の解説は準備中です。</p>`}</section>
       ${q.note ? `<p class="band note">${esc(q.note)}</p>` : ""}
       ${x?.outdated ? `<p class="band old">法改正などで、今は扱いが変わっています。</p>` : ""}
-      ${exp === undefined ? `<p class="fine">解説を読み込み中…</p>` : x ? `<div class="exp">
-        ${x.point ? `<p class="point"><span class="label">要点</span>${esc(x.point)}</p>` : ""}
-        ${x.memo ? `<p class="memo"><span class="label">覚え方・関連</span>${esc(x.memo)}</p>` : ""}
-      </div>` : Load.expFailed.has(q.subj) ? `<p class="fine">解説を読み込めませんでした。電波の良い所で、もう一度読み込んでください。</p><button class="btn" data-act="retryLoad">もう一度読み込む</button>` : `<p class="fine">この問題の解説は準備中です。</p>`}
-      <p class="fine">解説はこのアプリ独自のもので、試験センターとは関係ありません。</p>
-      ${viewAI(q)}${viewRelated(q)}${afterTools(s, q.id)}`;
+      ${x?.memo ? `<div class="exp"><p class="memo"><span class="label">覚え方と関連</span>${ja(x.memo)}</p></div>` : ""}
+      ${viewAI(q)}${viewRelated(q)}${afterTools(s, q.id)}
+      <p class="fine">解説はこのアプリ独自のもので、試験センターとは関係ありません。</p>`;
   }
-  return `<div class="qpane ${reveal ? "revealed" : ""}"><div class="qleft"><p class="src">第${q.exam}回 問題${q.no}（${esc(ex?.year || "")}）<span>${SUBJ[q.subj]?.name || ""}</span></p>
+  // 消すボタンの列は、スマホでは切りかえを入れた時だけ出す（本文を広く使う）。幅の広い画面では常に出す
+  const struck = s.elim?.[q.id]?.length && !S.elimCol;
+  const tools = reveal ? "" : `${struck ? `<button class="toggle elim-back" data-act="elimClear">${svg(ICO.again)}消した選択肢を戻す</button>` : ""}<div class="qtools">${s.mode === "exam" ? "" : preUnsureBtn(q.id)}<button class="toggle elim-mode" data-act="elimMode" aria-pressed="${S.elimCol}">${svg(ICO.x)}選択肢を消す</button></div>`;
+  return `<div class="qpane ${reveal ? "revealed" : ""} ${S.elimCol ? "elim-on" : ""}"><div class="qleft"><p class="src">第${q.exam}回 問題${q.no}（${esc(ex?.year || "")}）<span>${SUBJ[q.subj]?.name || ""}</span></p>
     ${q.src === "unofficial" ? `<p class="fine">この問題は試験センターの資料が見つからず、公開サイト2か所の写しを照らし合わせて収録しました。原文と細かな違いがあるかもしれません。</p>` : ""}
-    ${cs ? `<details class="case" ${S.qById[s.items[s.i - 1]?.id]?.case === q.case ? "" : "open"}><summary>事例<small>タップで開く・たたむ</small></summary><div class="case-text">${esc(cs.text)}</div>${cs.fig ? `<img src="${esc(cs.fig)}" alt="事例の図">` : ""}</details>` : ""}
-    <p class="stem">${esc(q.stem)}</p>
+    ${cs ? `<details class="case" ${S.qById[s.items[s.i - 1]?.id]?.case === q.case ? "" : "open"}><summary>事例を読む</summary><div class="case-text">${ja(cs.text)}</div>${cs.fig ? `<img src="${esc(cs.fig)}" alt="事例の図">` : ""}<button class="textlink case-close" data-act="caseClose">事例をたたむ</button></details>` : ""}
+    <p class="stem">${ja(q.stem)}</p>
     ${q.fig ? `<img class="fig" src="${esc(q.fig)}" alt="問題${q.no}の図">` : ""}
-    <ol class="choices">${choices}</ol>${!reveal && s.mode !== "exam" ? `<button class="btn small unsure-pre ${S.preUnsure === q.id ? "on" : ""}" data-act="preUnsure" aria-pressed="${S.preUnsure === q.id}">${S.preUnsure === q.id ? "迷いながら解答にします（自信なしで記録）" : "迷いながら解答する（自信なし・U）"}</button>` : ""}</div>${fb ? `<div class="qright">${fb}</div>` : `<div class="qright qright-empty">${navGrid(s)}</div>`}</div>`;
+    ${reveal ? `<p class="label why-h">選択肢ごとの解説</p>` : ""}<ol class="choices">${choices}</ol>${tools}</div>${fb ? `<div class="qright">${fb}</div>` : `<div class="qright qright-empty">${navGrid(s)}</div>`}</div>`;
 }
 // 問題番号ナビ（右ペインとボトムシートで共用）
 function navGrid(s) {
   const f = S.navFilter || "all", list = navItems(s, S.prog, f);
-  return `<section class="qnav" aria-label="問題番号ナビ"><p class="label">問題番号ナビ（${s.items.length}問）</p>
-    <div class="chips">${[["all", "すべて"], ["blank", "未回答"], ["flag", "★"], ["wrong", "不正解"]].map(([v, l]) => `<button class="chip" data-act="navFilter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`).join("")}</div>
+  return `<section class="qnav" aria-label="問題一覧"><p class="card-h">問題一覧 <small class="num">${s.items.length}問</small></p>
+    <div class="chips">${[["all", "すべて"], ["blank", "未回答"], ["flag", "見直す"], ["wrong", "不正解"]].map(([v, l]) => `<button class="chip" data-act="navFilter" data-v="${v}" aria-pressed="${f === v}">${l}</button>`).join("")}</div>
     <div class="qgrid">${list.map(x => `<button class="qcell ${x.i === s.i ? "cur" : ""} ${x.blank ? "blank" : "done"} ${x.flag ? "flag" : ""} ${x.wrong ? "wrong" : ""}" data-act="jump" data-v="${x.i}" aria-label="${x.i + 1}問目${x.blank ? "（未回答）" : ""}">${x.i + 1}</button>`).join("") || `<p class="fine">該当する問題はありません。</p>`}</div>
     <form class="qjump" data-act-form="jump"><label class="label">番号へ移動 <input class="input" type="number" min="1" max="${s.items.length}" inputmode="numeric"></label><button type="button" class="btn small" data-act="jumpTo">移動</button></form></section>`;
 }
@@ -2813,15 +2959,18 @@ function navGrid(s) {
 function viewOxItem(s, it) {
   const o = S.oxById[it.id];
   if (!o) return `<p class="empty">この問題は見つかりませんでした。</p>`;
-  const chosen = s.ans[o.id], reveal = chosen != null;
-  const refs = (o.refs || []).filter(id => S.qById[id]), times = (o.refs || []).length;
-  const ok = reveal && chosen === o.a;
-  return `<p class="src">一問一答<span>${SUBJ[o.id.split("-")[1]]?.name || ""}${o.tag ? `・${esc(o.tag)}` : ""}</span></p>
-    <div class="oxcard ${reveal ? (ok ? "ok" : "ng") : ""}" id="oxcard"><p class="oxq">${esc(o.q)}</p>
-    ${times ? (reveal && refs.length ? `<button class="chip ref" data-act="refs" data-v="${esc(refs.join(","))}" data-title="一問一答の元の過去問" data-nested="1">過去${times}回出題　元の問題を見る</button>` : `<span class="freq">過去${times}回出題</span>`) : ""}</div>
-    ${reveal ? `<p class="oxpicked">あなたの答え　${chosen ? "○" : "×"}</p>` : `<p class="fine oxhint">下のボタンか、カードを左右にスワイプして答えます。</p>`}
-    ${reveal ? `<div class="verdict ${ok ? "ok" : "ng"}" role="status"><span class="sym" aria-hidden="true">${ok ? "○" : "×"}</span><b>${ok ? "正解" : "不正解"}</b><span>答えは ${o.a ? "○" : "×"}</span></div>
-      ${o.exp ? `<div class="exp"><p class="point">${esc(o.exp)}</p></div>` : ""}${afterTools(s, o.id)}` : ""}`;
+  const chosen = s.ans[o.id], reveal = chosen != null, ok = reveal && chosen === o.a;
+  const head = `<p class="src">一問一答<span>${SUBJ[subjOf(o.id)]?.name || ""}${o.tag ? `・${esc(o.tag)}` : ""}</span></p>
+    <div class="oxcard ${reveal ? (ok ? "ok" : "ng") : ""}" id="oxcard"><p class="oxq">${ja(o.q)}</p>${o.refs.length ? `<span class="freq">過去${o.refs.length}回出題</span>` : ""}</div>`;
+  if (!reveal) return `${head}<p class="fine oxhint ja">${wbr("下のボタンか、左右のスワイプで答えます。")}</p>`;
+  // 正誤 → 解説 → 試験のコツ を1つの面に、その下に関連。カードは答える前と同じ形と位置のまま
+  const refs = o.refs.filter(id => S.qById[id]), rel = oxRelated(o, S.noteRef, S.gRef, S.gById);
+  const rows = rel.notes.map(noteRow).join("") + rel.terms.map(termRow).join("")
+    + (refs.length ? `<button class="row slim" data-act="refs" data-v="${esc(refs.join(","))}" data-title="一問一答の元の過去問" data-nested="1"><div class="row-main"><small>元の過去問</small><b>${refs.length}問を解く</b></div>${CHEV}</button>` : "");
+  return `${head}<section class="judge oxjudge" aria-label="答え合わせ"><div class="verdict ${ok ? "ok" : "ng"}" role="status"><span class="sym" aria-hidden="true">${ok ? "○" : "×"}</span><b>${ok ? "正解" : "不正解"}</b><span>答えは ${o.a ? "○" : "×"}</span></div>
+      ${o.exp ? `<div class="oxsec"><h2>解説</h2><p>${ja(o.exp)}</p></div>` : ""}
+      ${o.tip ? `<div class="oxsec oxtip"><h2>試験のコツ・ひっかけ</h2><p>${ja(o.tip)}</p></div>` : ""}</section>
+    ${rows ? `<section class="card oxrel" aria-label="関連"><h2>関連</h2><div class="related">${rows}</div></section>` : ""}${afterTools(s, o.id)}`;
 }
 
 function partBlocks(parts, mini) {
@@ -2875,7 +3024,7 @@ function viewResult(s) {
   // 復習完了時のおすすめまとめ表（今回間違えた問題に関係する表を優先し、無ければ全体の最弱点単元の表）
   let recNote = null, recThemeId = "", recThemeName = "";
   const noteCount = new Map();
-  for (const id of wrongIds) {
+  for (const id of wrongIds.flatMap(id => S.oxById[id]?.refs || [id])) { // 一問一答は、元の過去問から表をたどる
     for (const nr of S.noteRef[id] || []) {
       const k = `${nr.subj}:${nr.id}`;
       const curN = noteCount.get(k) || { ...nr, hits: 0, qid: id };
@@ -2892,11 +3041,13 @@ function viewResult(s) {
   }
   const sum = studySummary(S.prog, S.past?.questions || [], now(), myParts());
   const again = s.lost ? [] : [...wrongIds, ...blank], reached = sum.todayDone >= sum.dailyTarget;
+  const isOx = s.items.every(it => it.t === "ox"), ol = S.oxLast || { subj: "", state: "smart" };
+  const oxNext = isOx ? `<button class="btn ${again.length ? "tonal" : "primary"}" data-act="oxNext">次の一問一答を続ける<small class="btn-sub">${ol.subj ? esc(SUBJ[ol.subj].name) : "全科目"}・${OX_STATES.find(x => x[0] === ol.state)[1]}</small></button>` : "";
   const noteAct = recNote && `data-act="resultOpenNote" data-subj="${esc(recNote.subj)}" data-v="${esc(recNote.id)}" data-theme="${esc(recThemeId)}"`;
   const noteName = recNote && `${esc(recNote.title)}（${esc(SUBJ[recNote.subj]?.name || "")}）`;
-  return `<header class="sbar"><span></span><div class="sprog"><b>おつかれさまでした</b></div><span></span></header>
+  return `<header class="sbar"><span></span><div class="sprog"><b class="stitle">${esc(s.title)}</b></div><span></span></header>
   <div class="sbody ${S.fresh === "result" ? "fresh" : ""}">
-    ${examBlock || `<section class="result"><p class="label">${esc(s.title)}</p>
+    ${examBlock || `<section class="result">
       <p class="result-score num"><b>${right}</b>/ ${s.items.length}問 正解</p>${s.items.length && right === s.items.length ? `<p class="ok-note">全問正解です</p>` : ""}
       <div class="fr-head"><p class="label">今日の目安</p><p class="fr-goal num"><b>${sum.todayDone}</b>/ ${sum.dailyTarget}問</p></div>
       <div class="meter" role="img" aria-label="今日の目安 ${sum.todayDone} / ${sum.dailyTarget}問"><span style="width:${Math.round(sum.todayRate * 100)}%"></span></div>
@@ -2904,15 +3055,16 @@ function viewResult(s) {
     <section class="next-actions">
       <h2 class="card-h">このあと</h2>
       ${again.length ? `<button class="btn primary" data-act="retryWrong" data-v="${esc(again.join(","))}"><span class="num">間違えた${again.length}問を解き直す</span><small class="btn-sub">解説つき</small></button>` : ""}
-      ${recNote && !again.length ? `<button class="btn primary" ${noteAct}>弱点のまとめ表を見る<small class="btn-sub">${noteName}</small></button>` : ""}
+      ${oxNext}
+      ${recNote && !again.length && !isOx ? `<button class="btn primary" ${noteAct}>弱点のまとめ表を見る<small class="btn-sub">${noteName}</small></button>` : ""}
       <div class="lrows">
-        ${recNote && again.length ? `<button class="lrow" ${noteAct}><span class="lrow-t">弱点のまとめ表を見る<small>${noteName}</small></span>${CHEV}</button>` : ""}
-        ${S.past ? `<button class="lrow" data-act="nextFocusReview" data-n="10"><span class="lrow-t">次の10問へ<small>今日の集中復習を続ける</small></span>${CHEV}</button>` : ""}
+        ${recNote && (again.length || isOx) ? `<button class="lrow" ${noteAct}><span class="lrow-t">弱点のまとめ表を見る<small>${noteName}</small></span>${CHEV}</button>` : ""}
+        ${S.past ? `<button class="lrow" data-act="nextFocusReview" data-n="10"><span class="lrow-t">${isOx ? "過去問を10問解く<small>今日の学習へ進む</small>" : "次の10問へ<small>今日の学習を続ける</small>"}</span>${CHEV}</button>` : ""}
         <button class="lrow" data-act="again"><span class="lrow-t">同じ問題をもう一度</span>${CHEV}</button>
       </div>
     </section>
   </div>
-  <footer class="sfoot"><button class="btn ${again.length || recNote ? "" : "primary"} next" data-act="close">${S.stack.length > 1 ? "もとの画面にもどる" : "ホームへ"}</button></footer>`;
+  <footer class="sfoot"><button class="btn ${again.length || recNote || isOx ? "" : "primary"} next" data-act="close">${S.stack.length > 1 ? "もとの画面にもどる" : "とじる"}</button></footer>`;
 }
 
 const fmtTime = ms => { const t = Math.floor(Math.abs(ms) / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
@@ -2954,7 +3106,25 @@ function answer(value) {
   answeredAt = performance.now();
   try { navigator.vibrate?.(ok ? 12 : [24, 60, 24]); } catch {}
   S.fresh = it.id;
-  saveSess(); render();
+  saveSess(); render(); showVerdict();
+}
+// 答えた直後に、正誤・正しい答え・要点の面を、上の帯と下の帯の間に入れる。もう入っている時は動かさない。面が長い時は上端だけ合わせる
+let verdictAt = null; // 解説がまだ届いていない問題と、その時の送り位置
+function showVerdict() {
+  const el = document.getElementById("solve"), v = el.querySelector(".judge") || el.querySelector(".verdict");
+  if (!v) return;
+  const top = v.getBoundingClientRect().top, end = (v.matches(".judge") ? v : el.querySelector(".exp") || v).getBoundingClientRect().bottom;
+  const from = el.querySelector(".sbar").getBoundingClientRect().bottom, to = el.querySelector(".sfoot").getBoundingClientRect().top;
+  if (top < from || end > to) el.scrollTop += top - from - 10;
+  const s = cur(), q = S.qById[s?.items[s.i].id];
+  verdictAt = q && S.exp[q.subj] === undefined ? { id: q.id, subj: q.subj, y: el.scrollTop } : null;
+}
+// 答えた直後の問題の解説が届いて面が伸びた、その1回だけ合わせ直す。自分で送った後や、次の問題へ進んだ後は動かさない
+function recheckVerdict(subj) {
+  const at = verdictAt, s = cur();
+  if (at?.subj !== subj) return;
+  verdictAt = null;
+  if (s && !s.done && !S.peek && s.items[s.i].id === at.id && Math.abs(document.getElementById("solve").scrollTop - at.y) < 2) showVerdict();
 }
 let answeredAt = 0;
 
@@ -3155,6 +3325,7 @@ function onPop(e) {
     if (!navDeferred && JSON.stringify(fixed) !== JSON.stringify(navCur)) navWrite("replaceState", fixed);
     navSettle(); return;
   }
+  hideToast();
   const fromIdx = navCur.idx, before = routeKey(navOf());
   // state の無い履歴（手で書いたハッシュなど）は、ハッシュの画面へ1段進んだ物として扱う
   const t = st || cleanNavState({ ...parseHash(location.hash, S.solveView), v: 1, idx: fromIdx + 1, prevKey: routeKey(navCur), stackSids: [] });
@@ -3197,12 +3368,19 @@ function initNav() {
   if (navCur) window.addEventListener("popstate", onPop);
 }
 
+// ホームから解くタブの中の画面を開く。ホームから来た時だけ「ホーム」へ戻るボタンを出す
+function goSolve(view) {
+  S.solveFrom = S.tab === "home"; S.tab = "solve"; S.solveView = view; saveUi(); histNav("push");
+  const main = document.getElementById("main"); main.innerHTML = ""; render(); window.scrollTo(0, 0); enter(main, "pg-f");
+}
 const A = {
   elim: d => { const s = cur(), id = s.items[s.i].id, no = +d.v; if (s.ans[id] != null && s.mode !== "exam") return; s.elim ||= {}; const v = toggleElim(s.elim[id], no); if (v.length) s.elim[id] = v; else delete s.elim[id]; saveSess(); keepScroll(render); },
   navSheet: () => { S.navOpen = !S.navOpen; render(); },
   navFilter: d => { S.navFilter = d.v; keepScroll(render); },
   jump: d => { const s = cur(), i = +d.v; if (!s || !(i >= 0 && i < s.items.length)) return; leaveItem(); s.i = i; S.navOpen = false; saveSess(); render(); scrollSolveTop(); },
   jumpTo: (_, el) => { const n = el.closest(".qjump").querySelector("input").valueAsNumber; const s = cur(); if (s && Number.isInteger(n) && n >= 1 && n <= s.items.length) A.jump({ v: n - 1 }); else toast("1〜" + (s?.items.length || 1) + " の番号を入れてください"); },
+  elimClear: () => { const s = cur(), id = s.items[s.i].id; if (!s.elim?.[id]) return; delete s.elim[id]; saveSess(); keepScroll(render); },
+  elimMode: () => { S.elimCol = !S.elimCol; lsSet(LS.elim, S.elimCol); keepScroll(render); },
   preUnsure: () => { const s = cur(), id = s.items[s.i].id; S.preUnsure = S.preUnsure === id ? null : id; keepScroll(render); },
   bkDownload: () => { const t = makeBackup(S.prog, now()), a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "application/json" })); a.download = `kaigo-backup-${dayKey(now())}.json`; document.body.appendChild(a); a.click(); a.remove(); S.bkMsg = "控えのファイルを書き出しました"; render(); },
   bkCopy: async () => { const t = makeBackup(S.prog, now()); try { await navigator.clipboard.writeText(t); S.bkMsg = "控えの文字をコピーしました"; } catch { S.bkText = t; S.bkMsg = "コピーできなかったので、下の欄に控えの文字を出しました"; } render(); },
@@ -3213,10 +3391,14 @@ const A = {
   bkRollback: () => { const t = lsGet(LS.backupPrev); const r0 = t == null ? { ok: false } : parseBackupText(typeof t === "string" ? t : JSON.stringify(t)); const r = !r0.ok && t != null && r0.why === "記録が入っていません" ? { ok: true, progress: emptyProgress() } : r0; if (!r.ok) { toast("戻せる控えがありません"); return; }
     if (!restoreProgress(r.progress, "over", false)) { toast("戻せませんでした"); return; }
     lsSet(LS.backupPrev, null); S.bkMsg = "読み込む前の記録に戻しました"; render(); },
-  tab: d => { const same = S.tab === d.v; S.tab = d.v; S.noteReturn = null; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } histNav("tab"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
+  tab: d => { const same = S.tab === d.v; S.tab = d.v; S.noteReturn = null; S.solveFrom = false; if (d.v === "notes") { S.noteSubj = null; S.noteCard = null; } histNav("tab"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), same ? "pg-b" : "pg-t"); if (d.v === "search") document.getElementById("q")?.focus(); },
   solveView: d => { S.solveView = d.v; saveUi(); histNav("replace"); render(); },
-  goWrong: () => { S.tab = "solve"; S.solveView = "wrong"; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
-  goReview: () => { S.tab = "solve"; S.solveView = "wrong"; saveUi(); histNav("push"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
+  goWrong: () => goSolve("wrong"),
+  goReview: () => goSolve("wrong"),
+  goSubjects: () => { S.pastView = "subj"; goSolve("past"); },
+  solveBack: () => { S.solveFrom = false; S.tab = "home"; histNav("back"); document.getElementById("main").innerHTML = ""; render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-b"); },
+  word: d => { S.query = d.v; const q = document.getElementById("q"); if (q) q.value = d.v; updateSearch(); },
+  caseClose: (_, el) => { const c = el.closest("details"); c.open = false; c.scrollIntoView({ block: "start" }); },
   toggleExamEdit: () => { S.examEditOpen = !S.examEditOpen; render(); },
   saveExamDate: d => {
     const val = document.getElementById(d.src)?.value || "";
@@ -3227,24 +3409,23 @@ const A = {
   focusReview: d => {
     if (!S.past) return;
     const n = +d.n || 10, r = buildFocusedReview(S.prog, S.past.questions, n, now(), myParts());
-    startSession(`今日の集中復習 ${r.ids.length}問`, asItems(r.ids));
+    startSession(`今日の学習 ${r.ids.length}問`, asItems(r.ids));
   },
   nextFocusReview: d => {
     if (!S.past) return;
     const n = +d.n || 10, r = buildFocusedReview(S.prog, S.past.questions, n, now(), myParts());
-    startSession(`今日の集中復習 ${r.ids.length}問`, asItems(r.ids));
+    startSession(`今日の学習 ${r.ids.length}問`, asItems(r.ids));
   },
-  wrongOnlyReview: () => {
-    if (!S.past) return;
-    const ids = wrongOnlyIds(S.prog, S.past.questions, myParts());
+  wrongT: d => { S.wrongT = d.v; render(); },
+  wrongOnlyReview: d => {
+    const ids = reviewIds("wrong", d.t);
     if (!ids.length) { toast("間違えた問題はありません"); return; }
     startSession(`間違えた問題だけ ${ids.length}問`, asItems(ids));
   },
-  flagOnlyReview: () => {
-    if (!S.past) return;
-    const ids = flaggedReviewIds(S.prog, S.past.questions, myParts());
-    if (!ids.length) { toast("要復習（ふせん）の問題はありません"); return; }
-    startSession(`要復習（ふせん）だけ ${ids.length}問`, asItems(ids));
+  flagOnlyReview: d => {
+    const ids = reviewIds("flag", d.t);
+    if (!ids.length) { toast("あとで見直す問題はありません"); return; }
+    startSession(`あとで見直す問題 ${ids.length}問`, asItems(ids));
   },
   goWeakness: () => {
     S.tab = "stats"; histNav("push"); document.getElementById("main").innerHTML = ""; render();
@@ -3259,7 +3440,7 @@ const A = {
       const pb = isWrong(eb) ? 0 : (eb?.flag || eb?.u === 1) ? 1 : !(eb?.n > 0) ? 2 : 3;
       return pa - pb || (S.qById[b]?.exam || 0) - (S.qById[a]?.exam || 0);
     });
-    startSession(`弱点の解き直し　${th?.name || ""}`, asItems(ordered));
+    startSession(`${qids.some(id => S.prog.q[id]?.n > 0) ? "弱点の解き直し" : "単元"}　${th?.name || ""}`, asItems(ordered));
   },
   weakNote: d => {
     const th = S.themeById[d.theme];
@@ -3283,21 +3464,25 @@ const A = {
   quick: d => quick(+d.v),
   hubMode: d => { S.v2ui = cleanV2Ui({ hub: d.v }); lsSet(LS.v2ui, S.v2ui); render(); },
   quickShort: d => { const ids = shortPastIds(S.past?.questions || [], myParts()); startSession(`短文過去問 ${+d.n || 5}問`, asItems(pick(S.prog, ids, ids, +d.n || 5, now()))); },
-  quickOx: d => { const ids = allOxIds().filter(inParts); startSession(`一問一答 ${+d.n || 5}問`, asItems(pick(S.prog, ids, ids, +d.n || 5, now()))); },
-  smartStart: d => { if (!S.past) return; startSession(`合格最短セット ${+d.n || 10}問`, asItems(smartPick(S.prog, S.past.questions, allOxIds().filter(inParts), S.counts, myParts(), +d.n || 10, now()))); },
-  zeroGuard: () => { if (!S.past) return; startSession("危険な群から優先 10問", asItems(zeroGuardPick(S.prog, S.past.questions, S.counts, myParts(), 10, now()))); },
-  goCustom: () => { S.tab = "solve"; S.solveView = "custom"; saveUi(); histNav("push"); render(); window.scrollTo(0, 0); },
+  quickOx: d => startOx({ state: d.state || "smart", n: +d.n || 5 }),
+  goOx: () => goSolve("ox"),
+  oxState: d => { S.oxState = d.v; render(); },
+  oxN: d => { S.oxN = +d.v; render(); },
+  oxNext: () => { const l = S.oxLast || {}; startOx({ ...l, state: oxFilter(S.prog, oxPool(l.subj), l.state).length ? l.state : "smart", skip: cur().items.map(it => it.id) }); },
+  smartStart: d => { if (!S.past) return; startSession(`おすすめ ${+d.n || 10}問`, asItems(smartPick(S.prog, S.past.questions, allOxIds().filter(inParts), S.counts, myParts(), +d.n || 10, now()))); },
+  zeroGuard: () => { if (!S.past) return; startSession("0点の科目群をなくす 10問", asItems(zeroGuardPick(S.prog, S.past.questions, S.counts, myParts(), 10, now()))); },
+  goCustom: () => goSolve("custom"),
   goMyNotes: () => { S.tab = "stats"; histNav("push"); render(); requestAnimationFrame(() => document.getElementById("mynotes")?.scrollIntoView({ block: "start" })); },
   cfToggle: d => { const f = cfNow(), v = d.k === "exams" ? +d.v : d.v, a = f[d.k]; if (!Array.isArray(a)) return; const i = a.indexOf(v); i < 0 ? a.push(v) : a.splice(i, 1); keepScroll(render); },
   cfForm: d => { cfNow().form = d.v; keepScroll(render); },
   cfN: d => { cfNow().n = +d.v || 20; keepScroll(render); },
   cfClear: () => { S.cf = null; keepScroll(render); },
-  cfStart: () => { if (!S.past) return; const f = cfNow(), ids = shuffle(filterCustomQuestions(S.prog, S.past.questions, { ...f, parts: f.parts.length ? f.parts : myParts() }, now())).slice(0, f.n); if (ids.length) startSession(`カスタム演習 ${ids.length}問`, asItems(ids)); },
-  cfSave: () => { const name = (document.getElementById("cf-name")?.value || "").trim(); if (!name) { toast("プリセットの名前を入れてください"); return; } const f = cfNow(), list = loadPresets(); if (list.length >= PRESET_MAX) { toast(`プリセットは${PRESET_MAX}件までです`); return; } lsSet(LS_PRESETS, cleanPresets([...list, { id: `p${now()}`, name, ...f, at: now() }])); toast("保存しました"); keepScroll(render); },
+  cfStart: () => { if (!S.past) return; const f = cfNow(), ids = shuffle(filterCustomQuestions(S.prog, S.past.questions, { ...f, parts: f.parts.length ? f.parts : myParts() }, now())).slice(0, f.n); if (ids.length) startSession(`絞り込み ${ids.length}問`, asItems(ids)); },
+  cfSave: () => { const name = (document.getElementById("cf-name")?.value || "").trim(); if (!name) { toast("条件の名前を入れてください"); return; } const f = cfNow(), list = loadPresets(); if (list.length >= PRESET_MAX) { toast(`保存できる条件は${PRESET_MAX}件までです`); return; } lsSet(LS_PRESETS, cleanPresets([...list, { id: `p${now()}`, name, ...f, at: now() }])); toast("保存しました"); keepScroll(render); },
   cfLoad: d => { const p = loadPresets().find(x => x.id === d.v); if (!p) return; S.cf = { exams: [...p.exams], subjs: [...p.subjs], parts: p.parts.length === 3 ? [] : [...p.parts], states: [...p.states], form: p.form, n: p.n }; keepScroll(render); },
   cfDel: d => { lsSet(LS_PRESETS, loadPresets().filter(x => x.id !== d.v)); keepScroll(render); },
   readNext: d => { edit(m => setNoteRead(m, d.v, true, now(), S.prog.read?.[d.v]?.at)); const x = findNextUnreadNote(orderedNoteCards(S.notes, myParts()), S.prog.read || {}, S.noteSubj, d.v); if (!x) { toast("まとめ表はすべて読みました"); render(); return; } S.noteSubj = x.subj; S.noteCard = x.card.id; histNav("replace"); render(); window.scrollTo(0, 0); },
-  goMock: () => { S.tab = "solve"; S.solveView = "mock"; saveUi(); histNav("push"); render(); window.scrollTo(0, 0); },
+  goMock: () => goSolve("mock"),
   nextUnreadNote: () => { const x = findNextUnreadNote(orderedNoteCards(S.notes, myParts()), S.prog.read || {}, S.noteSubj, S.noteCard); if (!x) { toast("まとめ表はすべて読みました"); return; } S.tab = "notes"; S.noteSubj = x.subj; S.noteCard = x.card.id; histNav("push"); render(); window.scrollTo(0, 0); },
   quota: () => {
     const qs = S.past?.questions || [], sum = studySummary(S.prog, qs, now(), myParts());
@@ -3307,16 +3492,16 @@ const A = {
   },
   review: () => {
     const ids = pick(S.prog, myIds(), [], 9999, now());
-    startSession(`今日の復習 ${ids.length}問`, asItems(ids));
+    startSession(`復習の時期が来た問題 ${ids.length}問`, asItems(ids));
   },
   group: d => {
     const ids = allPastIds().filter(id => SUBJ[S.qById[id].subj].group === +d.v);
     startSession(`${GSHORT[d.v]}を解く`, asItems(pick(S.prog, ids, ids, 10, now())));
   },
-  resume: () => {
+  resume: d => {
     if (RO()) { toast(RO_MSG); return; }
     if (S.mode === "pending") { toast("記録を読み込んでいます。終わってから再開してください"); return; } // 本人の世代が分かるまで待つ
-    const s = sessLatest(sessMap(), x => !x.done && canResume(x) && sessGenOk(x) === true);
+    const s = sessLatest(sessMap(), x => !x.done && canResume(x) && sessGenOk(x) === true && (!d.v || x.sid === d.v));
     if (!s) return;
     // 読めない問題が1つでもあれば始めない（束を縮めずに残し、開き直した時にまた試す）
     if (!allPresent(s, it => !!byType(it.t)[it.id])) { toast("この束の問題の一部を読み込めませんでした。通信を確認して、開き直してください"); return; }
@@ -3324,7 +3509,6 @@ const A = {
   },
   dailyOpen: () => { S.dailyOpen = true; render(); },
   pastView: d => { S.pastView = d.v; saveUi(); render(); },
-  order: d => { S.order = d.v; saveUi(); render(); },
   openSubj: d => { S.openSubj = S.openSubj === d.v ? null : d.v; render(); },
   openMock: d => { S.openMock = S.openMock === +d.v ? null : +d.v; render(); },
   startExam: d => {
@@ -3335,7 +3519,7 @@ const A = {
   mini: () => miniSession(),
   theme: d => {
     const ids = orderIds(S.prog, (S.themeQs[d.v] || []).slice().sort((a, b) => S.qById[b].exam - S.qById[a].exam), S.order);
-    startSession(`テーマ: ${S.themeById[d.v]?.name || ""}`, asItems(ids));
+    startSession(`テーマ　${S.themeById[d.v]?.name || ""}`, asItems(ids));
   },
   startSubj: d => {
     const ids = orderIds(S.prog, S.past.questions.filter(q => q.subj === d.v).sort((a, b) => b.exam - a.exam || a.no - b.no).map(q => q.id), S.order);
@@ -3345,10 +3529,7 @@ const A = {
     const ids = orderIds(S.prog, S.past.questions.filter(q => q.subj === d.v).map(q => q.id), "wrong");
     startSession(`${SUBJ[d.v].name}（間違えた問題）`, asItems(ids));
   },
-  oxStart: d => {
-    const ids = (S.ox[d.v] || []).map(o => o.id);
-    startSession(`一問一答 ${SUBJ[d.v].name}`, asItems(pick(S.prog, ids, ids, 20, now())));
-  },
+  oxStart: d => startOx({ subj: d.v, state: S.oxState, n: S.oxN }),
   refs: d => startSession(d.title || "過去問", asItems(d.v.split(",")), { nested: !!d.nested || S.stack.length > 0 }),
   noteSubj: d => { S.noteReturn = null; S.noteSubj = d.v; S.noteCard = null; S.listY = 0; histNav("push"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
   noteCard: d => { const fromList = !S.noteCard; if (fromList) S.listY = window.scrollY; S.noteCard = d.v; histNav(fromList ? "push" : "replace"); render(); window.scrollTo(0, 0); enter(document.getElementById("main"), "pg-f"); },
@@ -3381,7 +3562,12 @@ const A = {
     startSession(`用語カード${d.v ? ` ${SUBJ[d.v].name}` : ""}`, asItems(pick(S.prog, ids, ids, +(d.n || 10), now())));
   },
   aiStop: () => S.ai?.ctl?.abort(),
-  close: () => { closeTop(); histNav("back"); render(); },
+  close: () => {
+    const s = cur(), paused = S.stack.length === 1 && !s.done;
+    closeTop(); histNav("back"); render();
+    if (paused) window.scrollTo(0, 0); // 「続きから」が見える所へ
+    if (paused && S.sessOk && !RO()) toast(s.mode === "exam" && s.limit ? "模試は中断しても時間が進みます\n残り時間のうちに再開してください" : "途中まで保存しました", s.mode === "exam" && s.limit ? 4000 : undefined);
+  },
   again: () => { const s = cur(), old = examId(s); restartSession(s, now()); if (s === S.stack[0]) dropSess(old); saveSess(); histNav("replace"); render(); scrollSolveTop(); },
   retryLoad: () => Load.retry(),
   clearQ: () => { const q = document.getElementById("q"); S.query = ""; if (q) { q.value = ""; q.focus(); } updateSearch(); },
@@ -3506,7 +3692,9 @@ function bindEvents() {
     if (performance.now() - swallow < 350) { e.preventDefault(); e.stopPropagation(); return; } // スワイプの直後の押し間違いを捨てる
     const el = e.target.closest("[data-act]");
     if (!el || el.disabled) return;
+    const at = routeKey(navOf()), shown = toastTimer;
     A[el.dataset.act]?.(el.dataset, el);
+    if (toastTimer === shown && routeKey(navOf()) !== at) hideToast(); // 画面が変わったら前の画面の知らせを消す（この操作で出した知らせは残す）
   }, true);
   document.addEventListener("toggle", e => { const d = e.target.dataset, k = d?.why; if (k) S.whyOpen[k] = e.target.open; else if (d?.fold === "predNote") S.predNoteOpen = e.target.open; else if (d?.fold) (S.foldOpen ||= {})[d.fold] = e.target.open; }, true);
   document.addEventListener("change", async e => {
@@ -3519,6 +3707,7 @@ function bindEvents() {
     S.bkRead = null; S.bkText = t || ""; S.bkParse = parseBackupText(t); render();
   }, true);
   document.addEventListener("change", e => {
+    if (e.target.dataset.change === "order") { S.order = e.target.value; saveUi(); render(); }
     if (e.target.dataset.change === "themeSubj") { S.themeSubj = e.target.value; render(); }
     if (e.target.dataset.change === "mnSubj") { S.mnSubj = e.target.value; keepScroll(render); }
     if (e.target.id === "mn-q") { S.mnQ = e.target.value; keepScroll(render); document.getElementById("mn-q")?.focus(); }
@@ -3537,7 +3726,7 @@ function bindEvents() {
   const solve = document.getElementById("solve");
   solve.addEventListener("pointerdown", e => {
     const s = cur(); card = null; nav = false; sx = null; downS = s; downI = s?.i;
-    if (!s || s.done || S.peek || e.target.closest("textarea,input,select,.tablewrap,.ai")) return;
+    if (!s || s.done || S.peek || e.target.closest("textarea,input,select,.tablewrap,.ai,.sheet,.sheet-back")) return;
     sx = e.clientX; sy = e.clientY;
     card = e.target.closest("#oxcard");
     if (card && s.ans[s.items[s.i].id] != null) card = null;
@@ -3566,20 +3755,21 @@ function bindEvents() {
   document.addEventListener("keydown", e => {
     if (e.target.matches("textarea,input,select") || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape" && S.navOpen) { S.navOpen = false; render(); return; }
+    if (S.navOpen && (e.key || "").toLowerCase() !== "g") return; // 一覧の後ろの問題に答えない
     const s = cur(); if (!s || s.done || S.peek) return;
     const it = s.items[s.i];
     const en = elimKey(e);
     if (en && it.t === "q") { e.preventDefault(); A.elim({ v: en }); return; }
     const k = (e.key || "").toLowerCase();
     if (k === "g") { A.navSheet(); return; }
-    if (k === "f" && it.t === "q") { A.flag(); return; }
-    if (k === "u" && it.t === "q") { if (s.ans[it.id] == null && s.mode !== "exam") A.preUnsure(); else if (s.ans[it.id] != null) A.unsure(); return; }
+    if (k === "f" && it.t !== "g") { A.flag(); return; }
+    if (k === "u" && it.t !== "g") { if (s.ans[it.id] == null && s.mode !== "exam") A.preUnsure(); else if (s.ans[it.id] != null) A.unsure(); return; }
     if (k === "m") { const m = document.getElementById("memo"); if (m) { e.preventDefault(); m.focus(); } return; }
     if (k === "n" && (s.ans[it.id] != null || s.mode === "exam")) { next(); return; }
     if (it.t === "g" && !s.flip?.[it.id] && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); A.flip(); return; }
     if (it.t === "q" && /^[1-5]$/.test(e.key) && (s.mode === "exam" || s.ans[it.id] == null)) answer(+e.key);
     else if (it.t === "ox" && s.ans[it.id] == null && (e.key === "ArrowRight" || e.key === "ArrowLeft")) answer(e.key === "ArrowRight");
-    else if (e.key === "ArrowLeft" && it.t === "q") prev();
+    else if (e.key === "ArrowLeft" && it.t !== "g") prev(); // 一問一答は答えた後だけ（答える前の ← は ×）
     else if ((e.key === "Enter" || e.key === "ArrowRight") && (s.ans[it.id] != null || s.mode === "exam") && !e.target.closest("button")) next();
   });
   // 同じ端末の別のタブが記録を書いたら読み直す（消された時は下書きなども捨てる）
@@ -3607,7 +3797,7 @@ function bindEvents() {
     const rest = s.limit - (now() - s.start);
     el.textContent = rest < 0 ? "時間切れ" : "残り " + fmtTime(rest);
     el.classList.toggle("over", rest < 0);
-    if (rest < 0 && warned !== s) { warned = s; toast("時間です。本番ならここで終わりです。続けて解くこともできます"); }
+    if (rest < 0 && warned !== s) { warned = s; toast("時間になりました。このまま続けて解くこともできます"); }
   }, 1000);
 }
 
@@ -3684,8 +3874,10 @@ const Load = {
 };
 
 async function boot() {
-  Object.assign(S, cleanUi(lsGet(LS.ui)));
-  S.v2ui = cleanV2Ui(lsGet(LS.v2ui));
+  const ui = lsGet(LS.ui);
+  Object.assign(S, cleanUi(ui));
+  if (!ui?.pastView) S.pastView = "subj"; // 初めて開いた時は科目から
+  S.v2ui = cleanV2Ui(lsGet(LS.v2ui)); S.elimCol = lsGet(LS.elim) === true;
   initNav();
   // 操作できるのは1つのタブだけ。見るだけになった・操作できるようになった時に描き直す（検索の入力欄も作り直す）
   Active = createActive({ locks: navigator.locks, bc: typeof BroadcastChannel === "function" ? new BroadcastChannel("kaigo-active") : null, onLose: handOff,
